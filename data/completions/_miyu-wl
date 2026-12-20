@@ -1,0 +1,14 @@
+#compdef miyu-wl
+
+_arguments -s \
+  '(-w --width)'{-w,--width}'[logical width in pixels]:pixels:' \
+  '(-h --height)'{-h,--height}'[logical height in pixels]:pixels:' \
+  '(-r --refresh)'{-r,--refresh}'[refresh in mHz for DRM outputs]:mhz:' \
+  '(-k --keymap-dir)'{-k,--keymap-dir}'[keymap profile directory]:directory:_files -/' \
+  '(-s --startup)'{-s,--startup}'[command to run once the socket is up]:command:' \
+  '--socket[Wayland socket name]:name:' \
+  '--log-level[log verbosity]:level:(quiet error info debug)' \
+  '--no-keys[forward every key, do not load keymaps]' \
+  '--check-keymaps[validate keymaps and exit]' \
+  '(-V --version)'{-V,--version}'[print version]' \
+  '--help[print help]'

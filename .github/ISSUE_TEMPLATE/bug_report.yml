@@ -1,0 +1,34 @@
+name: Bug report
+description: Something does not work
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+  - type: input
+    id: version
+    attributes:
+      label: miyu-wl version
+      placeholder: output of miyu-wl --version
+    validations:
+      required: true
+  - type: input
+    id: desktop
+    attributes:
+      label: Desktop and compositor
+      placeholder: KDE Plasma 6.8, KWin 6.8.1 / other
+  - type: textarea
+    id: command
+    attributes:
+      label: Command line and log
+      description: Include the command and the output with --log-level debug
+      render: text
+    validations:
+      required: true

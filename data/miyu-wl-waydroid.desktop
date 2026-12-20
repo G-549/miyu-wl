@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Miyu WL (Waydroid)
+GenericName=Waydroid Compositor
+Comment=Run Waydroid in its own Wayland compositor with per-app touch keymaps
+Exec=miyu-wl-waydroid
+Icon=miyu-wl
+Terminal=false
+Categories=System;Emulator;
+Keywords=Waydroid;Android;Compositor;Keymap;
+StartupNotify=false

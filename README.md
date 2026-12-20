@@ -1,82 +1,138 @@
 # miyu-wl
 
-A nested wlroots compositor for Waydroid, plus a keymap engine that turns keys
-into touches without any global keyboard grab.
+A nested wlroots compositor for Waydroid with an app-aware touch keymap engine.
+It replaces the kiosk compositor Waydroid would otherwise start inside your
+desktop, without a global keyboard grab, without adb touch injection, and
+without touching Waydroid or its images.
 
-Waydroid's `show-full-ui` normally runs a kiosk compositor (cage) inside your
-desktop. `miyu-wl` replaces that part only: it opens a normal window in KWin,
-exports a `WAYLAND_DISPLAY` socket, and Waydroid's hwcomposer connects to it as a
-Wayland client. Nothing in Waydroid, its images or the kernel is patched.
+[User documentation](https://github.com/G-549/miyu-wl/blob/main/README.md) ·
+[Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 ## What it does
 
-- **Fixed logical resolution** (`-w/-h`, default 1920x1080). Android is
-  configured once at that size and never re-configured on window resize.
-- **Scalable window**. The host window can be resized or dragged freely; the
-  Android picture is scaled uniformly with letterboxing in the scene graph.
-- **Aspect lock**. Drag updates are snapped to the logical aspect ratio
-  (`cfg_width / cfg_height`) so the picture fills the window.
+- **Fixed logical resolution** (`--width` / `--height`, default 1920x1080).
+  Android is configured once at that size and never reconfigured when the
+  host window is resized.
+- **Scalable window**. The host window can be dragged and resized freely; the
+  Android picture scales uniformly in the scene graph with letterboxing.
+- **Aspect snapping**. Interactive resizes are snapped to the logical aspect
+  ratio, so the picture fills the window.
 - **Flicker-free resize**. Output mode changes are committed in the same frame
-  as the rendered buffer, never as an uninitialised buffer.
+  as the rendered buffer.
 - **Touch input**. Real touchscreens pass through; the left mouse button acts as
   one finger (wl_touch id 0) while held. No virtual touch device is ever created
   on the host.
-- **Keymap engine** (`-k keymap_dir`). Per-app JSON profiles. A bound key is
-  eaten and translated into wl_touch events; an unbound key is forwarded to
-  Android unchanged. `Super` is never forwarded, so KWin's launcher and global
-  shortcuts keep working.
+- **Keymap engine**. Per-app JSON profiles. A bound key is eaten and translated
+  into wl_touch events; an unbound key is forwarded to Android unchanged.
+  `Super` is never forwarded, so KWin's launcher and global shortcuts keep
+  working.
+- **Stateless**. Everything comes from the command line, the environment and the
+  keymap files; the compositor writes no config and stores no state.
 
-## Build
+## Install
 
-Dependencies (Arch): `wlroots` (0.21), `wayland`, `libxkbcommon`, `json-c`,
-`libevdev`, `cmake`, `meson` not needed.
+Arch Linux, from source:
 
 ```sh
-cmake -B build -S .
+sudo pacman -S --needed base-devel cmake pkgconf wlroots wayland \
+    libxkbcommon json-c libevdev
+git clone https://github.com/G-549/miyu-wl
+cd miyu-wl
+cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
 cmake --build build
+sudo cmake --install build
 ```
+
+`packaging/arch/PKGBUILD` is also available for `makepkg -si`.
+
+Installed files:
+
+| path | what |
+|---|---|
+| `/usr/bin/miyu-wl` | the compositor |
+| `/usr/bin/miyu-wl-waydroid` | wrapper: start compositor, point Waydroid at it |
+| `/usr/share/miyu-wl/keymaps/*.json` | default profiles |
+| `/usr/share/applications/miyu-wl-waydroid.desktop` | launcher entry |
+| `/usr/lib/systemd/user/miyu-wl.service` | user unit (disabled by default) |
+| `/usr/share/man/man1/miyu-wl.1` | manual page |
+| `/usr/share/{bash-completion/completions,zsh/site-functions}` | completions |
+| `/usr/share/icons/hicolor/scalable/apps/miyu-wl.svg` | icon |
 
 ## Run
 
-Inside your desktop session (with `WAYLAND_DISPLAY` pointing at KWin):
+Inside a running desktop session:
 
 ```sh
-scripts/run.sh 1920 1080 keymaps
+miyu-wl-waydroid 1920 1080 ~/.config/miyu-wl/keymaps
 ```
 
-The script starts the compositor, reads its socket name from the log, stops any
-running Waydroid session, and starts Waydroid against that socket. Afterwards
-launch apps as usual (`waydroid show-full-ui`, `waydroid app launch ...`) with
-the printed `WAYLAND_DISPLAY`.
+The wrapper starts the compositor with your host `WAYLAND_DISPLAY`, waits for
+its socket, then restarts the Waydroid session with that socket exported. Apps
+then start as usual:
+
+```sh
+waydroid show-full-ui
+waydroid app launch com.netease.tom
+```
 
 Manual equivalent:
 
 ```sh
-./build/miyu-wl -w 1920 -h 1080 -k keymaps
-# in another shell, with the socket name printed by the compositor:
+miyu-wl --width 1920 --height 1080 --keymap-dir ~/.config/miyu-wl/keymaps
+# in another shell, with the socket printed by the compositor:
 WAYLAND_DISPLAY=wayland-0 waydroid session start
 WAYLAND_DISPLAY=wayland-0 waydroid show-full-ui
 ```
 
-Options:
+### Options
 
-| flag | meaning |
+| option | meaning |
 |---|---|
-| `-w`, `-h` | logical resolution Android renders at |
-| `-r` | refresh in mHz for DRM outputs (ignored on the nested Wayland backend, which must use 0) |
-| `-k` | directory of `*.json` keymap profiles |
-| `-s` | command to run after the socket is up |
+| `-w`, `--width PX` | logical width Android renders at (default 1920) |
+| `-h`, `--height PX` | logical height Android renders at (default 1080) |
+| `-r`, `--refresh MHZ` | refresh for DRM outputs in mHz (default 60000) |
+| `-k`, `--keymap-dir DIR` | directory of `*.json` keymap profiles |
+| `-s`, `--startup CMD` | command to run once the socket is up |
+| `--socket NAME` | fix the socket name (default auto `wayland-N`) |
+| `--log-level LEVEL` | `quiet`, `error`, `info` or `debug` (default `info`) |
+| `--no-keys` | forward every key, do not load keymaps |
+| `--check-keymaps` | validate profiles and exit |
+| `-V`, `--version` | print version |
+| `--help` | print usage |
+
+| environment | meaning |
+|---|---|
+| `WAYLAND_DISPLAY` | host compositor display at startup |
+| `MIYU_WL_KEYMAPS` | override the default keymap directory |
+| `XDG_CONFIG_HOME` | locates `miyu-wl/keymaps` |
+| `MIYU_WL` (wrapper) | path to the compositor binary |
+| `MIYU_WL_LOG` (wrapper) | log file (default `$XDG_RUNTIME_DIR/miyu-wl.log`) |
+| `MIYU_WL_SOCKET` (wrapper) | socket name to request |
+| `HOST_WAYLAND_DISPLAY` (wrapper) | host display to use |
+
+> The nested Wayland backend must use a refresh of 0 internally; `--refresh` is
+> only meaningful for DRM outputs.
 
 ## Keymap profiles
 
-One JSON file per Android package in the keymap directory (`default.json` is the
-fallback). Matching order for the focused window's `app_id`: exact name, name
-without a leading `waydroid.`, then `default`.
+One JSON file per Android package in the keymap directory, `default.json` as the
+fallback. Directory lookup order when `--keymap-dir` is omitted:
+`$MIYU_WL_KEYMAPS`, then `$XDG_CONFIG_HOME/miyu-wl/keymaps`.
+`/usr/share/miyu-wl/keymaps` is the system default.
+
+Shared keymaps (games) belong in `$XDG_CONFIG_HOME/miyu-wl/keymaps`; the
+example `com.netease.tom.json` is installed to the system directory as a
+starting point.
+
+Matching against the focused window's `app_id`: exact name, name without a
+leading `waydroid.`, then `default`.
 
 Coordinates are **fractions of the virtual screen** (`0.0`–`1.0`), never pixels,
 so they are independent of the configured resolution and window scale.
 
-Binding types:
+Key names are evdev names (`KEY_A`, `KEY_SPACE`, ...), resolved with libevdev.
+
+### Binding types
 
 ```jsonc
 { "type": "tap", "key": "KEY_J", "x": 0.82, "y": 0.80, "hold": 0 }
@@ -87,7 +143,7 @@ Binding types:
 
 { "type": "joystick", "x": 0.15, "y": 0.78, "radius": 0.09,
   "keys": { "KEY_W": [0, -1], "KEY_S": [0, 1], "KEY_A": [-1, 0], "KEY_D": [1, 0] } }
-// radius is a fraction of virtual height; first touch lands on the centre
+// radius is a fraction of virtual height; the finger lands on the centre first
 
 { "type": "look", "key": "KEY_BACKSLASH", "sensitivity": 1.0, "toggle": false,
   "region": [0.5, 0.1, 0.45, 0.7] }
@@ -101,15 +157,41 @@ Binding types:
   ] }
 ```
 
-Key names are evdev names (`KEY_A`, `KEY_SPACE`, ...), resolved with libevdev.
 Up to 9 keymap touches can be active at once; touch id 0 is reserved for the
-left mouse button acting as a finger.
+left mouse button acting as a finger. Keymap touches are allocated first-free
+and never overlap a binding that is still active.
+
+Useful checks:
+
+```sh
+miyu-wl --check-keymaps --keymap-dir ~/.config/miyu-wl/keymaps
+```
+
+## Development
+
+```sh
+cmake -B build -S . -DCMAKE_BUILD_TYPE=Debug
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+Headless smoke test (no Wayland session needed):
+
+```sh
+WLR_BACKENDS=headless WLR_RENDERER=pixman \
+  ./build/miyu-wl --width 1280 --height 720 --keymap-dir keymaps --startup true
+```
+
+The log should show `Running Wayland compositor on WAYLAND_DISPLAY=wayland-0`
+and the loaded profiles.
+
+GitHub Actions runs the same steps on every push and pull request.
 
 ## Status
 
-Early. The compositor and the keymap engine build and are covered by a headless
-test (`make -C build` plus the command in `tests/keymap_test.c`). The included
-`com.netease.tom.json` is a small example, not a full MuMu layout.
+Early, version 0.2.0. The compositor and the keymap engine build and are covered
+by a headless test. End-to-end verification against a live Waydroid session has
+not been done yet; the example keymap is a small sample, not a full MuMu layout.
 
 ## Not doing
 
@@ -120,4 +202,4 @@ test (`make -C build` plus the command in `tests/keymap_test.c`). The included
 
 ## License
 
-MIT. See `LICENSE`.
+MIT. See [LICENSE](LICENSE).

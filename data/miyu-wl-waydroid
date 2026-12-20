@@ -1,0 +1,73 @@
+#!/bin/sh
+# miyu-wl-waydroid: start the miyu-wl compositor and point Waydroid at it.
+#
+#   miyu-wl-waydroid [width] [height] [keymap_dir]
+#
+# Environment:
+#   MIYU_WL               path to the compositor binary (default: miyu-wl in PATH)
+#   MIYU_WL_LOG           log file (default: $XDG_RUNTIME_DIR/miyu-wl.log)
+#   MIYU_WL_SOCKET        socket name to request from the compositor
+#   HOST_WAYLAND_DISPLAY  display of the host compositor (default: $WAYLAND_DISPLAY)
+set -eu
+
+BIN="${MIYU_WL:-$(command -v miyu-wl || true)}"
+if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
+	echo "miyu-wl-waydroid: miyu-wl binary not found; set MIYU_WL" >&2
+	exit 1
+fi
+
+W="${1:-1920}"
+H="${2:-1080}"
+KM="${3:-}"
+LOG="${MIYU_WL_LOG:-${XDG_RUNTIME_DIR:-/tmp}/miyu-wl.log}"
+HOST_DISPLAY="${HOST_WAYLAND_DISPLAY:-${WAYLAND_DISPLAY:-wayland-0}}"
+
+if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+	echo "miyu-wl-waydroid: XDG_RUNTIME_DIR is not set; run this inside a desktop session" >&2
+	exit 1
+fi
+
+set -- "$BIN" --width "$W" --height "$H" --log-level info
+if [ -n "$KM" ]; then
+	set -- "$@" --keymap-dir "$KM"
+fi
+if [ -n "${MIYU_WL_SOCKET:-}" ]; then
+	set -- "$@" --socket "$MIYU_WL_SOCKET"
+fi
+
+# Start the compositor with its host display, but do not export that to
+# Waydroid: Waydroid must connect to the socket we just created.
+(
+	export WAYLAND_DISPLAY="$HOST_DISPLAY"
+	exec "$@" >"$LOG" 2>&1
+) &
+PID=$!
+
+i=0
+SOCK=""
+while [ "$i" -lt 50 ]; do
+	if ! kill -0 "$PID" 2>/dev/null; then
+		echo "miyu-wl-waydroid: compositor exited early, see $LOG" >&2
+		exit 1
+	fi
+	SOCK=$(sed -n 's/.*Running Wayland compositor on WAYLAND_DISPLAY=//p' "$LOG" | tail -n 1)
+	[ -n "$SOCK" ] && break
+	sleep 0.1
+	i=$((i + 1))
+done
+if [ -z "$SOCK" ]; then
+	echo "miyu-wl-waydroid: no socket in $LOG" >&2
+	kill "$PID" 2>/dev/null || true
+	exit 1
+fi
+
+echo "miyu-wl: socket=$SOCK pid=$PID log=$LOG"
+
+if ! command -v waydroid >/dev/null 2>&1; then
+	echo "miyu-wl-waydroid: waydroid not installed; compositor is running on $SOCK" >&2
+	exit 0
+fi
+
+export WAYLAND_DISPLAY="$SOCK"
+waydroid session stop >/dev/null 2>&1 || true
+waydroid session start

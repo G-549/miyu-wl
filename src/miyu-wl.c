@@ -31,6 +31,11 @@
 #include <linux/input-event-codes.h>
 #include <xkbcommon/xkbcommon.h>
 #include "keymap.h"
+#include <dirent.h>
+
+#ifndef MIYU_WL_VERSION
+#define MIYU_WL_VERSION "dev"
+#endif
 
 /* For brevity's sake, struct members are annotated where they are used. */
 enum tinywl_cursor_mode {
@@ -839,8 +844,7 @@ static void km_ops_touch_move(void *ctx, int slot, double vx, double vy, uint32_
 	}
 	double sx, sy;
 	struct wlr_surface *surface = NULL;
-	struct tinywl_toplevel *toplevel =
-		desktop_toplevel_at(server, lx, ly, &surface, &sx, &sy);
+	desktop_toplevel_at(server, lx, ly, &surface, &sx, &sy);
 	if (surface == NULL || surface != server->touches[slot].surface) return;
 	server->touches[slot].sx = sx;
 	server->touches[slot].sy = sy;
@@ -1622,14 +1626,80 @@ static void server_new_xdg_popup(struct wl_listener *listener, void *data) {
 	wl_signal_add(&xdg_popup->events.destroy, &popup->destroy);
 }
 
-int main(int argc, char *argv[]) {
-	wlr_log_init(WLR_DEBUG, NULL);
-	char *startup_cmd = NULL;
+static void usage(FILE *f, const char *argv0) {
+	fprintf(f,
+		"Usage: %s [OPTIONS]\n"
+		"\n"
+		"A nested wlroots compositor for Waydroid, with per-app touch keymaps.\n"
+		"\n"
+		"Options:\n"
+		"  -w, --width PX          Logical resolution Android renders at (default 1920)\n"
+		"  -h, --height PX         Logical resolution Android renders at (default 1080)\n"
+		"  -r, --refresh MHZ       Refresh in mHz for DRM outputs (default 60000)\n"
+		"  -k, --keymap-dir DIR    Directory of *.json keymap profiles\n"
+		"  -s, --startup CMD       Command to run once the socket is up\n"
+		"      --socket NAME       Socket name (default: auto, wayland-N)\n"
+		"      --log-level LEVEL   quiet, error, info or debug (default info)\n"
+		"      --no-keys           Do not load any keymap, forward every key\n"
+		"      --check-keymaps     Validate profiles in --keymap-dir and exit\n"
+		"  -V, --version           Print version and exit\n"
+		"      --help              Print this help and exit\n",
+		argv0);
+}
 
+/* XDG search order for keymaps when --keymap-dir is not given. */
+static const char *default_keymap_dir(void) {
+	static char buf[4096];
+	const char *env = getenv("MIYU_WL_KEYMAPS");
+	if (env != NULL && env[0] != '\0') return env;
+	const char *xdg = getenv("XDG_CONFIG_HOME");
+	const char *home = getenv("HOME");
+	if (xdg != NULL && xdg[0] != '\0') {
+		snprintf(buf, sizeof(buf), "%s/miyu-wl/keymaps", xdg);
+		return buf;
+	}
+	if (home != NULL && home[0] != '\0') {
+		snprintf(buf, sizeof(buf), "%s/.config/miyu-wl/keymaps", home);
+		DIR *d = opendir(buf);
+		if (d != NULL) { closedir(d); return buf; }
+	}
+	snprintf(buf, sizeof(buf), "/usr/share/miyu-wl/keymaps");
+	return buf;
+}
+
+static int parse_log_level(const char *s) {
+	if (strcmp(s, "quiet") == 0) return WLR_SILENT;
+	if (strcmp(s, "error") == 0) return WLR_ERROR;
+	if (strcmp(s, "info") == 0) return WLR_INFO;
+	if (strcmp(s, "debug") == 0) return WLR_DEBUG;
+	return -1;
+}
+
+int main(int argc, char *argv[]) {
+	char *startup_cmd = NULL;
 	int cfg_w = 1920, cfg_h = 1080, cfg_r = 60000;
 	const char *keymap_dir = NULL;
+	const char *socket_name = NULL;
+	const char *log_level = "info";
+	bool no_keys = false, check_keymaps = false;
+
+	static const struct option long_opts[] = {
+		{ "width", required_argument, NULL, 'w' },
+		{ "height", required_argument, NULL, 'h' },
+		{ "refresh", required_argument, NULL, 'r' },
+		{ "keymap-dir", required_argument, NULL, 'k' },
+		{ "startup", required_argument, NULL, 's' },
+		{ "socket", required_argument, NULL, 1001 },
+		{ "log-level", required_argument, NULL, 1002 },
+		{ "no-keys", no_argument, NULL, 1003 },
+		{ "check-keymaps", no_argument, NULL, 1004 },
+		{ "version", no_argument, NULL, 'V' },
+		{ "help", no_argument, NULL, 1005 },
+		{ NULL, 0, NULL, 0 },
+	};
+
 	int c;
-	while ((c = getopt(argc, argv, "s:w:h:r:k:")) != -1) {
+	while ((c = getopt_long(argc, argv, "w:h:r:k:s:V", long_opts, NULL)) != -1) {
 		switch (c) {
 		case 's':
 			startup_cmd = optarg;
@@ -1646,10 +1716,55 @@ int main(int argc, char *argv[]) {
 		case 'k':
 			keymap_dir = optarg;
 			break;
-		default:
-			printf("Usage: %s [-s cmd] [-w width] [-h height] [-r refresh_mhz] [-k keymap_dir]\n", argv[0]);
+		case 1001:
+			socket_name = optarg;
+			break;
+		case 1002:
+			log_level = optarg;
+			break;
+		case 1003:
+			no_keys = true;
+			break;
+		case 1004:
+			check_keymaps = true;
+			break;
+		case 'V':
+			printf("miyu-wl %s\n", MIYU_WL_VERSION);
 			return 0;
+		case 1005:
+			usage(stdout, argv[0]);
+			return 0;
+		default:
+			usage(stderr, argv[0]);
+			return 2;
 		}
+	}
+
+	if (cfg_w <= 0 || cfg_h <= 0) {
+		fprintf(stderr, "miyu-wl: width and height must be positive\n");
+		return 2;
+	}
+	int level = parse_log_level(log_level);
+	if (level < 0) {
+		fprintf(stderr, "miyu-wl: unknown log level '%s'\n", log_level);
+		return 2;
+	}
+	wlr_log_init(level, NULL);
+
+	if (keymap_dir == NULL && !no_keys)
+		keymap_dir = default_keymap_dir();
+
+	if (check_keymaps) {
+		struct km_ops ops = {0};
+		struct km *km = km_load(keymap_dir, &ops);
+		int n = km_dump(km);
+		km_destroy(km);
+		if (n == 0) {
+			fprintf(stderr, "miyu-wl: no usable keymap in %s\n", keymap_dir);
+			return 1;
+		}
+		printf("miyu-wl: %d bindings valid\n", n);
+		return 0;
 	}
 
 	struct tinywl_server server = {0};
@@ -1795,8 +1910,15 @@ int main(int argc, char *argv[]) {
 			&server.request_set_selection);
 
 	/* Add a Unix socket to the Wayland display. */
-	const char *socket = wl_display_add_socket_auto(server.wl_display);
+	const char *socket;
+	if (socket_name != NULL) {
+		socket = wl_display_add_socket(server.wl_display, socket_name) == 0
+			? socket_name : NULL;
+	} else {
+		socket = wl_display_add_socket_auto(server.wl_display);
+	}
 	if (!socket) {
+		wlr_log(WLR_ERROR, "cannot create Wayland socket");
 		wlr_backend_destroy(server.backend);
 		return 1;
 	}

@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
-project(miyu-wl C)
+project(miyu-wl VERSION 0.2.0 LANGUAGES C)
+
+include(GNUInstallDirs)
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(WLROOTS REQUIRED IMPORTED_TARGET wlroots-0.21)
@@ -12,7 +14,11 @@ add_executable(miyu-wl
     src/miyu-wl.c
     src/keymap.c
 )
-target_compile_definitions(miyu-wl PRIVATE WLR_USE_UNSTABLE)
+target_compile_definitions(miyu-wl PRIVATE
+    WLR_USE_UNSTABLE
+    MIYU_WL_VERSION="${PROJECT_VERSION}"
+)
+target_compile_options(miyu-wl PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_link_libraries(miyu-wl PRIVATE
     PkgConfig::WLROOTS
     PkgConfig::WAYLAND
@@ -21,3 +27,42 @@ target_link_libraries(miyu-wl PRIVATE
     PkgConfig::EVDEV
     m
 )
+
+# ---- tests ----
+enable_testing()
+add_executable(keymap-test
+    tests/keymap_test.c
+    src/keymap.c
+)
+target_include_directories(keymap-test PRIVATE src)
+target_link_libraries(keymap-test PRIVATE PkgConfig::JSONC PkgConfig::EVDEV m)
+add_test(NAME keymap
+    COMMAND keymap-test ${CMAKE_CURRENT_SOURCE_DIR}/keymaps)
+
+# ---- install ----
+install(TARGETS miyu-wl RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(PROGRAMS data/miyu-wl-waydroid
+    DESTINATION ${CMAKE_INSTALL_BINDIR})
+configure_file(data/miyu-wl.service.in
+    ${CMAKE_CURRENT_BINARY_DIR}/miyu-wl.service @ONLY)
+install(FILES
+    ${CMAKE_CURRENT_BINARY_DIR}/miyu-wl.service
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/systemd/user)
+install(FILES
+    data/miyu-wl-waydroid.desktop
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES data/miyu-wl.svg
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+install(FILES data/miyu-wl.1
+    DESTINATION ${CMAKE_INSTALL_MANDIR}/man1)
+install(FILES
+    data/completions/miyu-wl.bash
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/bash-completion/completions)
+install(FILES
+    data/completions/_miyu-wl
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/zsh/site-functions)
+install(DIRECTORY keymaps/
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/miyu-wl/keymaps
+    FILES_MATCHING PATTERN "*.json")
+install(FILES README.md LICENSE
+    DESTINATION ${CMAKE_INSTALL_DOCDIR})

@@ -1,0 +1,165 @@
+.TH MIYU-WL 1 "2026-12-20" "miyu-wl 0.2.0" "User Commands"
+.SH NAME
+miyu-wl \- nested wlroots compositor for Waydroid with per-app touch keymaps
+.SH SYNOPSIS
+.B miyu-wl
+[\fIOPTIONS\fR]
+.SH DESCRIPTION
+.B miyu-wl
+is a small nested wlroots compositor meant to replace the kiosk compositor
+Waydroid's
+.B waydroid show\-full\-ui
+would otherwise start. It opens an ordinary window inside the running desktop,
+exports a Wayland socket, and Waydroid's hwcomposer connects to it as a client.
+.PP
+Android is configured once at the logical resolution given by
+.B \-\-width\fR/\fB\-\-height
+and is never reconfigured when the window is resized; the picture is scaled
+uniformly in the scene graph with letterboxing. Pointer motion, left mouse
+button and real touchscreens are translated into wl_touch events. A key that
+matches a binding in the active keymap profile is turned into a touch and
+consumed; any other key is forwarded unchanged.
+.B Super
+is never forwarded.
+.PP
+The program keeps no state of its own: everything comes from the command line,
+the environment and the keymap files.
+.SH OPTIONS
+.TP
+.BR \-w ", " \-\-width " " \fIPX\fR
+Logical width Android renders at. Default 1920.
+.TP
+.BR \-h ", " \-\-height " " \fIPX\fR
+Logical height Android renders at. Default 1080.
+.TP
+.BR \-r ", " \-\-refresh " " \fIMHZ\fR
+Refresh rate for DRM outputs, in mHz. Default 60000. The nested Wayland
+backend always uses 0 internally.
+.TP
+.BR \-k ", " \-\-keymap\-dir " " \fIDIR\fR
+Directory containing
+.B *.json
+keymap profiles. Defaults to
+.IR $MIYU_WL_KEYMAPS ,
+then
+.IR $XDG_CONFIG_HOME/miyu-wl/keymaps ,
+then
+.IR /usr/share/miyu-wl/keymaps .
+.TP
+.BR \-s ", " \-\-startup " " \fICMD\fR
+Shell command to run once the Wayland socket is up. The child inherits
+.B WAYLAND_DISPLAY
+pointing at this compositor.
+.TP
+.BR \-\-socket " " \fINAME\fR
+Name of the Wayland socket to create. The default is automatic
+.RB ( wayland\-N ).
+.TP
+.BR \-\-log\-level " " \fILEVEL\fR
+One of
+.BR quiet ,
+.BR error ,
+.B info
+or
+.BR debug .
+Default
+.BR info .
+.TP
+.B \-\-no\-keys
+Do not load any keymap; every key except Super is forwarded to Android.
+.TP
+.B \-\-check\-keymaps
+Validate the profiles in the keymap directory, print the binding count and exit.
+.TP
+.BR \-V ", " \-\-version
+Print the version and exit.
+.TP
+.B \-\-help
+Print usage and exit.
+.SH ENVIRONMENT
+.TP
+.B WAYLAND_DISPLAY
+The host compositor's display when
+.B miyu\-wl
+starts; it is replaced with this compositor's own socket for the startup
+command.
+.TP
+.B MIYU_WL_KEYMAPS
+Overrides the default keymap directory when
+.B \-\-keymap\-dir
+is not given.
+.TP
+.B XDG_CONFIG_HOME
+Used to locate
+.IR miyu-wl/keymaps .
+.TP
+.B WLR_BACKENDS ", " WLR_RENDERER
+Standard wlroots variables; useful for headless testing with
+.B WLR_BACKENDS=headless
+and
+.BR WLR_RENDERER=pixman .
+.SH FILES
+.TP
+.I /usr/share/miyu-wl/keymaps
+System-wide keymap profiles.
+.TP
+.I ~/.config/miyu-wl/keymaps
+Per-user keymap profiles.
+.TP
+.I /usr/bin/miyu-wl-waydroid
+Wrapper that starts the compositor and points Waydroid at its socket.
+.TP
+.I /usr/lib/systemd/user/miyu-wl.service
+User unit, disabled by default.
+.SH KEYMAPS
+Each profile is a JSON object with an
+.B app
+name and a
+.B bindings
+array. Projects are matched against the focused window's app_id: exact name,
+name without a leading
+.BR waydroid. ,
+then the profile named
+.BR default .
+Coordinates are fractions of the virtual screen (0.0 to 1.0), never pixels.
+Binding types are
+.BR tap ,
+.BR swipe ,
+.BR joystick ,
+.BR look
+and
+.BR macro .
+See the project README for the full schema.
+.SH EXAMPLES
+Start the compositor and let the wrapper drive Waydroid:
+.PP
+.RS
+.EX
+miyu-wl-waydroid 1920 1080 ~/.config/miyu-wl/keymaps
+.EE
+.RE
+.PP
+Manual, in a KDE session:
+.PP
+.RS
+.EX
+miyu-wl --width 1920 --height 1080 --keymap-dir ~/.config/miyu-wl/keymaps &
+WAYLAND_DISPLAY=wayland-0 waydroid session start
+WAYLAND_DISPLAY=wayland-0 waydroid show-full-ui
+.EE
+.RE
+.PP
+Headless smoke test:
+.PP
+.RS
+.EX
+WLR_BACKENDS=headless WLR_RENDERER=pixman miyu-wl --width 1280 --height 720 --startup true
+.EE
+.RE
+.SH EXIT STATUS
+0 on success, 1 on runtime errors (backend, renderer, socket, no keymap for
+.BR \-\-check\-keymaps ),
+2 on invalid command line arguments.
+.SH SEE ALSO
+.BR waydroid (1),
+.BR wlroots (7)
