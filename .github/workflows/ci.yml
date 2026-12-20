@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  arch:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: pacman -Syu --noconfirm base-devel cmake pkgconf wlroots wayland libxkbcommon json-c libevdev git
+      - name: Configure
+        run: cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build
+      - name: Unit tests
+        run: ctest --test-dir build --output-on-failure
+      - name: Version
+        run: ./build/miyu-wl --version
+      - name: Validate example keymaps
+        run: ./build/miyu-wl --check-keymaps --keymap-dir keymaps
+      - name: Headless smoke test
+        run: |
+          WLR_BACKENDS=headless WLR_RENDERER=pixman \
+            timeout 5 ./build/miyu-wl --width 1280 --height 720 --keymap-dir keymaps 2>&1 | tee log.txt
+          grep -q "Running Wayland compositor" log.txt
+      - name: Install staging
+        run: DESTDIR="$PWD/stage" cmake --install build
