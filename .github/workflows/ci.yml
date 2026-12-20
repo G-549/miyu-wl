@@ -12,7 +12,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies
-        run: pacman -Syu --noconfirm base-devel cmake pkgconf wlroots wayland libxkbcommon json-c libevdev git
+        run: |
+          pacman -Syu --noconfirm
+          pacman -S --noconfirm --needed base-devel cmake pkgconf \
+            wlroots wayland libxkbcommon json-c libevdev git
       - name: Configure
         run: cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
       - name: Build
