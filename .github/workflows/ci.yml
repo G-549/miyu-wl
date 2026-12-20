@@ -17,7 +17,7 @@ jobs:
           # wlroots 0.21 is not in extra yet; build the tip for CI
           pacman -S --noconfirm --needed base-devel cmake pkgconf git \
             wayland wayland-protocols libxkbcommon json-c libevdev \
-            libinput libdrm libdisplay-info libliftoff seatd mesa libvulkan \
+            libinput libdrm libdisplay-info libliftoff seatd mesa vulkan-icd-loader vulkan-headers \
             libpng libjpeg-turbo libwebp xcb-util-errors xcb-util-renderutil \
             xcb-util-wm xcb-util-image xcb-util-keysyms xcb-util-cursor glslang meson ninja
       - name: Build wlroots 0.21
