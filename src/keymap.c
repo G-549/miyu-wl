@@ -359,11 +359,11 @@ void km_destroy(struct km *km) {
 int km_dump(struct km *km) {
 	int total = 0;
 	if (km == NULL) {
-		printf("keymaps: none\n");
+		fprintf(stderr, "keymaps: none\n");
 		return 0;
 	}
 	for (int i = 0; i < km->nprofiles; i++) {
-		printf("keymaps: %s (%d bindings)\n",
+		fprintf(stderr, "keymaps: %s (%d bindings)\n",
 			km->profiles[i].app, km->profiles[i].nb);
 		total += km->profiles[i].nb;
 	}
