@@ -39,6 +39,9 @@ jobs:
         run: ./build/miyu-wl --check-keymaps --keymap-dir keymaps
       - name: Headless smoke test
         run: |
+          export XDG_RUNTIME_DIR=/tmp/xdg-ci
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
           WLR_BACKENDS=headless WLR_RENDERER=pixman \
             timeout 5 ./build/miyu-wl --width 1280 --height 720 --keymap-dir keymaps 2>&1 | tee log.txt
           grep -q "Running Wayland compositor" log.txt
