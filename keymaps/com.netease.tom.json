@@ -1,0 +1,22 @@
+{
+  "app": "com.netease.tom",
+  "note": "猫和老鼠键位示例，坐标是虚拟屏比例，x/y/from/to 均取 0.0 到 1.0；按 MuMu 键位表自行补充和调整",
+  "bindings": [
+    { "type": "joystick", "x": 0.15, "y": 0.78, "radius": 0.09,
+      "keys": { "KEY_W": [0, -1], "KEY_S": [0, 1], "KEY_A": [-1, 0], "KEY_D": [1, 0] } },
+
+    { "type": "tap", "key": "KEY_J", "x": 0.82, "y": 0.80, "hold": 0 },
+    { "type": "tap", "key": "KEY_K", "x": 0.72, "y": 0.86, "hold": 0 },
+    { "type": "tap", "key": "KEY_SPACE", "x": 0.90, "y": 0.86, "hold": 80 },
+    { "type": "tap", "key": "KEY_E", "x": 0.76, "y": 0.70, "hold": 80 },
+
+    { "type": "swipe", "key": "KEY_SHIFT", "from": [0.5, 0.45], "to": [0.5, 0.28], "ms": 160 },
+
+    { "type": "macro", "key": "KEY_1",
+      "steps": [
+        { "type": "tap", "x": 0.63, "y": 0.88, "hold": 60 },
+        { "type": "wait", "ms": 90 },
+        { "type": "swipe", "from": [0.70, 0.35], "to": [0.60, 0.56], "ms": 180 }
+      ] }
+  ]
+}

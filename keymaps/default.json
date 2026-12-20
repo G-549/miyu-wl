@@ -1,0 +1,6 @@
+{
+  "app": "default",
+  "bindings": [
+    { "type": "tap", "key": "KEY_G", "x": 0.5, "y": 0.5, "hold": 60 }
+  ]
+}
