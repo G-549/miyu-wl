@@ -14,8 +14,8 @@ All notable changes to miyu-wl are recorded here. The format follows
 - `miyu-wl-waydroid` wrapper installed to `bin`, plus a desktop entry, a
   systemd user unit, an icon, bash and zsh completions, and a man page.
 - `CMakeLists.txt` install rules, version reporting and `ctest` target.
-- Arch PKGBUILD, a GitHub Actions workflow (`.github/ci.yml`, awaiting `workflow`
-  scope to be installed), and project governance files.
+- Arch PKGBUILD, a GitHub Actions workflow (`.github/workflows/ci.yml`), and
+  project governance files.
 
 ### Changed
 - Keymap profile list is logged to stderr so it is visible with the compositor
