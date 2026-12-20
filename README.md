@@ -185,7 +185,9 @@ WLR_BACKENDS=headless WLR_RENDERER=pixman \
 The log should show `Running Wayland compositor on WAYLAND_DISPLAY=wayland-0`
 and the loaded profiles.
 
-GitHub Actions runs the same steps on every push and pull request.
+The GitHub Actions workflow is kept at `.github/ci.yml`. It is not in
+`.github/workflows/` yet because the publishing token has no `workflow` scope;
+move it there (or copy its contents through the GitHub web UI) to enable CI.
 
 ## Status
 
