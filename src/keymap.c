@@ -724,8 +724,16 @@ static int parse_mumu_profile(struct km_profile *p, struct json_object *root,
 		}
 
 		if (json_object_object_get_ex(o, "key", &key)) {
+			const char *kt = jstr(key, "text", "");
 			b.evdev = mumu_evdev(key);
-			snprintf(label, sizeof(label), "%s", jstr(key, "text", ""));
+			if (strcmp(kt, "right_mouse") == 0) snprintf(label, sizeof(label), "RMB");
+			else if (strcmp(kt, "left_mouse") == 0) snprintf(label, sizeof(label), "LMB");
+			else if (strcmp(kt, "middle_mouse") == 0) snprintf(label, sizeof(label), "MMB");
+			else if (strcmp(kt, "forward_mouse") == 0) snprintf(label, sizeof(label), "FWD");
+			else if (strcmp(kt, "back_mouse") == 0) snprintf(label, sizeof(label), "BACK");
+			else if (strcmp(kt, "wheel_up_mouse") == 0) snprintf(label, sizeof(label), "WHEEL\u2191");
+			else if (strcmp(kt, "wheel_down_mouse") == 0) snprintf(label, sizeof(label), "WHEEL\u2193");
+			else snprintf(label, sizeof(label), "%s", kt);
 			if (label[0] == '\0') key_label(b.evdev, label, sizeof(label));
 		} else {
 			b.evdev = key_code(jstr(o, "key", ""));

@@ -318,3 +318,7 @@ void overlay_raise(struct overlay *ov) {
 	if (ov == NULL || ov->node == NULL) return;
 	wlr_scene_node_raise_to_top(&ov->node->node);
 }
+
+bool overlay_is_revealing(struct overlay *ov) {
+	return ov != NULL && now_ms() < ov->reveal_until;
+}

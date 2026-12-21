@@ -181,6 +181,8 @@ struct tinywl_keyboard {
 	struct wl_listener destroy;
 };
 
+static void overlay_sync(struct tinywl_server *server);
+
 static void focus_toplevel(struct tinywl_toplevel *toplevel) {
 	/* Note: this function only deals with keyboard focus. */
 	if (toplevel == NULL) {
@@ -207,9 +209,13 @@ static void focus_toplevel(struct tinywl_toplevel *toplevel) {
 		}
 	}
 	struct wlr_keyboard *keyboard = wlr_seat_get_keyboard(seat);
-	if (toplevel->xdg_toplevel->app_id != NULL)
-		snprintf(server->last_app, sizeof(server->last_app), "%s",
-			toplevel->xdg_toplevel->app_id);
+	if (toplevel->xdg_toplevel->app_id != NULL) {
+		if (strcmp(server->last_app, toplevel->xdg_toplevel->app_id) != 0) {
+			snprintf(server->last_app, sizeof(server->last_app), "%s",
+				toplevel->xdg_toplevel->app_id);
+			overlay_sync(server);
+		}
+	}
 	/* Move the toplevel to the front */
 	wlr_scene_node_raise_to_top(&toplevel->scene_tree->node);
 	wl_list_remove(&toplevel->link);
@@ -277,8 +283,6 @@ static bool handle_keybinding(struct tinywl_server *server, xkb_keysym_t sym) {
 	}
 	return true;
 }
-
-static void overlay_sync(struct tinywl_server *server);
 
 static void keyboard_highlight(struct tinywl_server *server, uint32_t keycode) {
 	const char *name;

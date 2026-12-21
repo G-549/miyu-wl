@@ -21,7 +21,9 @@ void overlay_destroy(struct overlay *ov);
 void overlay_set_items(struct overlay *ov, const struct km_item *items, int n,
 		bool hud_visible);
 void overlay_reveal_key(struct overlay *ov, const char *keyname);
-void overlay_mark_active(struct overlay *ov, const char *keyname, bool active);
+void overlay_mark_active(struct overlay *ov, const char *name, bool active);
+/* Opaque and alpha helpers for key hints: mouse key names like LMB/RMB. */
+bool overlay_is_revealing(struct overlay *ov);
 
 /* Editor mode: show all bindings plus a preview marker at fraction x/y. */
 void overlay_set_editor(struct overlay *ov, bool editing, double px, double py);
