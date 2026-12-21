@@ -1,0 +1,21 @@
+{
+  "name": "牛杰",
+  "keymaps": [
+    { "type": "Click", "rel_work_position": { "rel_x": 0.83, "rel_y": 0.28 },
+      "key": { "device": "keyboard", "scan_code": 38, "text": "L", "virtual_key": 76 } },
+    { "type": "BunchClick", "bunch_click_type": "Continue", "bunch_click_continue_number": 4,
+      "rel_work_position": { "rel_x": 0.55, "rel_y": 0.77 },
+      "key": { "device": "keyboard", "scan_code": 32, "text": "D", "virtual_key": 68 } },
+    { "type": "Observe", "sensitivity": 1.5, "sensitivity_x": 30, "sensitivity_y": 30,
+      "rel_work_position": { "rel_x": 0.92, "rel_y": 0.66 },
+      "key": { "device": "keyboard", "scan_code": 2, "text": "1", "virtual_key": 49 } },
+    { "type": "Macro", "rel_work_position": { "rel_x": 0.42, "rel_y": 0.60 },
+      "key": { "device": "keyboard", "scan_code": 20, "text": "T", "virtual_key": 84 },
+      "press_actions": ["start_loop:until_release", "click_rel:(0.56,0.77)", "sleep:20", "stop_loop"],
+      "release_actions": [] },
+    { "type": "Macro", "rel_work_position": { "rel_x": 0.34, "rel_y": 0.51 },
+      "key": { "device": "keyboard", "scan_code": 44, "text": "Z", "virtual_key": 90 },
+      "press_actions": ["keyboard_press:57", "press_rel:(0.81,0.73)", "keyboard_release:57", "release_rel:(0.81,0.73)"],
+      "release_actions": [] }
+  ]
+}

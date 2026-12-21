@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(miyu-wl VERSION 0.2.0 LANGUAGES C)
+project(miyu-wl VERSION 0.3.0 LANGUAGES C)
 
 include(GNUInstallDirs)
 
@@ -9,10 +9,14 @@ pkg_check_modules(WAYLAND REQUIRED IMPORTED_TARGET wayland-server)
 pkg_check_modules(XKB REQUIRED IMPORTED_TARGET xkbcommon)
 pkg_check_modules(JSONC REQUIRED IMPORTED_TARGET json-c)
 pkg_check_modules(EVDEV REQUIRED IMPORTED_TARGET libevdev)
+pkg_check_modules(CAIRO REQUIRED IMPORTED_TARGET cairo)
+pkg_check_modules(PANGOCAIRO REQUIRED IMPORTED_TARGET pangocairo)
+pkg_check_modules(PIXMAN REQUIRED IMPORTED_TARGET pixman-1)
 
 add_executable(miyu-wl
     src/miyu-wl.c
     src/keymap.c
+    src/overlay.c
 )
 target_compile_definitions(miyu-wl PRIVATE
     WLR_USE_UNSTABLE
@@ -25,6 +29,9 @@ target_link_libraries(miyu-wl PRIVATE
     PkgConfig::XKB
     PkgConfig::JSONC
     PkgConfig::EVDEV
+    PkgConfig::CAIRO
+    PkgConfig::PANGOCAIRO
+    PkgConfig::PIXMAN
     m
 )
 
@@ -37,7 +44,8 @@ add_executable(keymap-test
 target_include_directories(keymap-test PRIVATE src)
 target_link_libraries(keymap-test PRIVATE PkgConfig::JSONC PkgConfig::EVDEV m)
 add_test(NAME keymap
-    COMMAND keymap-test ${CMAKE_CURRENT_SOURCE_DIR}/keymaps)
+    COMMAND keymap-test ${CMAKE_CURRENT_SOURCE_DIR}/keymaps
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
 
 # ---- install ----
 install(TARGETS miyu-wl RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

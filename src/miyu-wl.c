@@ -1,5 +1,9 @@
 #include <assert.h>
 #include <getopt.h>
+#include <ctype.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -30,7 +34,9 @@
 #include <wlr/util/log.h>
 #include <linux/input-event-codes.h>
 #include <xkbcommon/xkbcommon.h>
+#include <libevdev/libevdev.h>
 #include "keymap.h"
+#include "overlay.h"
 #include <dirent.h>
 
 #ifndef MIYU_WL_VERSION
@@ -75,6 +81,18 @@ struct tinywl_server {
 	struct km *keymap;
 	struct wl_event_source *km_timer;
 	bool km_timer_armed;
+	struct overlay *overlay;
+	char scheme[64];
+	char last_app[128];
+	const char *keymap_dir;
+	char sock_path[256];
+	int ctl_fd;
+	struct wl_event_source *ctl_src;
+	struct wl_client *ctl_client;
+	bool hud_visible;
+	bool editor_mode;
+	struct km_item items[64];
+	int nitems;
 	int snap_width;
 	int snap_height;
 	struct wl_event_source *snap_timer;
@@ -189,6 +207,9 @@ static void focus_toplevel(struct tinywl_toplevel *toplevel) {
 		}
 	}
 	struct wlr_keyboard *keyboard = wlr_seat_get_keyboard(seat);
+	if (toplevel->xdg_toplevel->app_id != NULL)
+		snprintf(server->last_app, sizeof(server->last_app), "%s",
+			toplevel->xdg_toplevel->app_id);
 	/* Move the toplevel to the front */
 	wlr_scene_node_raise_to_top(&toplevel->scene_tree->node);
 	wl_list_remove(&toplevel->link);
@@ -236,6 +257,12 @@ static bool handle_keybinding(struct tinywl_server *server, xkb_keysym_t sym) {
 	case XKB_KEY_Escape:
 		wl_display_terminate(server->wl_display);
 		break;
+	case XKB_KEY_F12:
+		server->hud_visible = !server->hud_visible;
+		if (server->overlay != NULL)
+			overlay_set_items(server->overlay, server->items,
+				server->nitems, server->hud_visible);
+		break;
 	case XKB_KEY_F1:
 		/* Cycle to the next toplevel */
 		if (wl_list_length(&server->toplevels) < 2) {
@@ -249,6 +276,24 @@ static bool handle_keybinding(struct tinywl_server *server, xkb_keysym_t sym) {
 		return false;
 	}
 	return true;
+}
+
+static void overlay_sync(struct tinywl_server *server);
+
+static void keyboard_highlight(struct tinywl_server *server, uint32_t keycode) {
+	const char *name;
+	char label[24];
+	if (server->overlay == NULL) return;
+	name = libevdev_event_code_get_name(EV_KEY, keycode);
+	if (name == NULL) return;
+	if (strncmp(name, "KEY_", 4) == 0)
+		snprintf(label, sizeof(label), "%s", name + 4);
+	else if (strncmp(name, "BTN_", 4) == 0)
+		snprintf(label, sizeof(label), "%s", name + 4);
+	else
+		snprintf(label, sizeof(label), "%s", name);
+	for (char *p = label; *p; p++) *p = (char)toupper((unsigned char)*p);
+	overlay_reveal_key(server->overlay, label);
 }
 
 static void keyboard_handle_key(
@@ -270,6 +315,14 @@ static void keyboard_handle_key(
 	bool handled = false;
 	uint32_t modifiers = wlr_keyboard_get_modifiers(keyboard->wlr_keyboard);
 
+	/* F12 toggles the key hint HUD, with or without modifiers. */
+	if (event->keycode == KEY_F12 &&
+			event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+		server->hud_visible = !server->hud_visible;
+		overlay_sync(server);
+		return;
+	}
+
 	/* Super always stays with the desktop: never forward it to Android. */
 	if ((modifiers & WLR_MODIFIER_LOGO) || event->keycode == KEY_LEFTMETA ||
 			event->keycode == KEY_RIGHTMETA) {
@@ -282,6 +335,8 @@ static void keyboard_handle_key(
 			km_key(server->keymap, event->keycode,
 				event->state == WL_KEYBOARD_KEY_STATE_PRESSED,
 				event->time_msec)) {
+		overlay_sync(server);
+		keyboard_highlight(server, event->keycode);
 		return;
 	}
 
@@ -879,10 +934,97 @@ static int km_ops_height(void *ctx) {
 static const char *km_ops_focused_app(void *ctx) {
 	struct tinywl_server *server = ctx;
 	struct wlr_surface *surf = server->seat->keyboard_state.focused_surface;
-	if (surf == NULL) return "";
-	struct wlr_xdg_toplevel *tl = wlr_xdg_toplevel_try_from_wlr_surface(surf);
-	if (tl == NULL || tl->app_id == NULL) return "";
-	return tl->app_id;
+	struct wlr_xdg_toplevel *tl;
+	if (surf != NULL) {
+		tl = wlr_xdg_toplevel_try_from_wlr_surface(surf);
+		if (tl != NULL && tl->app_id != NULL) return tl->app_id;
+	}
+	return server->last_app;
+}
+
+/* ---- control socket: line commands for the GUI manager ---- */
+
+static int ctl_read_cb(int fd, uint32_t mask, void *data) {
+	struct tinywl_server *server = data;
+	char buf[1024];
+	ssize_t n;
+	(void)mask;
+	n = read(fd, buf, sizeof(buf) - 1);
+	if (n <= 0) return 0;
+	buf[n] = '\0';
+
+	char *save = NULL;
+	for (char *line = strtok_r(buf, "\r\n", &save); line != NULL;
+			line = strtok_r(NULL, "\r\n", &save)) {
+		if (strncmp(line, "scheme ", 7) == 0) {
+			snprintf(server->scheme, sizeof(server->scheme), "%s", line + 7);
+			if (server->keymap != NULL) km_destroy(server->keymap);
+			struct km_ops ops = km_ops_for_server(server);
+			server->keymap = server->keymap_dir != NULL
+				? km_load(server->keymap_dir, server->scheme, &ops) : NULL;
+			if (server->keymap != NULL) {
+				km_dump(server->keymap);
+				overlay_sync(server);
+			}
+		} else if (strcmp(line, "reload") == 0) {
+			if (server->keymap != NULL) {
+				km_reload(server->keymap);
+				overlay_sync(server);
+			}
+		} else if (strcmp(line, "hud on") == 0) {
+			server->hud_visible = true;
+			overlay_sync(server);
+		} else if (strcmp(line, "hud off") == 0) {
+			server->hud_visible = false;
+			overlay_sync(server);
+		} else if (strcmp(line, "hud toggle") == 0) {
+			server->hud_visible = !server->hud_visible;
+			overlay_sync(server);
+		} else if (strncmp(line, "editor ", 7) == 0) {
+			double x = 0.5, y = 0.5;
+			bool on = strstr(line, " on") != NULL;
+			if (sscanf(line + 7, "%lf %lf", &x, &y) == 2)
+				overlay_set_editor(server->overlay, on, x, y);
+			else
+				overlay_set_editor(server->overlay, on, 0.5, 0.5);
+		} else if (strcmp(line, "quit") == 0) {
+			wl_display_terminate(server->wl_display);
+		}
+	}
+	return 0;
+}
+
+static int ctl_init(struct tinywl_server *server, const char *path) {
+	struct sockaddr_un addr;
+	int fd;
+	if (path == NULL || path[0] == '\0') return -1;
+	fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+	if (fd < 0) return -1;
+	memset(&addr, 0, sizeof(addr));
+	addr.sun_family = AF_UNIX;
+	snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
+	unlink(path);
+	if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0 ||
+			listen(fd, 8) < 0) {
+		close(fd);
+		return -1;
+	}
+	chmod(path, 0600);
+	server->ctl_fd = fd;
+	server->ctl_src = wl_event_loop_add_fd(
+		wl_display_get_event_loop(server->wl_display), fd,
+		WL_EVENT_READABLE, ctl_read_cb, server);
+	return 0;
+}
+
+static void overlay_sync(struct tinywl_server *server) {
+	struct km_item items[64];
+	int n;
+	if (server->overlay == NULL) return;
+	n = km_items(server->keymap, NULL, items, 64);
+	memcpy(server->items, items, (size_t)n * sizeof(items[0]));
+	server->nitems = n;
+	overlay_set_items(server->overlay, items, n, server->hud_visible);
 }
 
 static int km_timer_cb(void *data) {
@@ -890,6 +1032,8 @@ static int km_timer_cb(void *data) {
 	bool busy = km_tick(server->keymap);
 	/* Timed taps, swipes, macros and held look controls need another tick. */
 	server->km_timer_armed = busy;
+	if (server->overlay != NULL)
+		overlay_sync(server);
 	wl_event_source_timer_update(server->km_timer, busy ? 4 : 0);
 	return 0;
 }
@@ -903,6 +1047,25 @@ static void km_ops_wake(void *ctx) {
 	}
 }
 
+static void km_ops_raw_key(void *ctx, uint32_t code, bool pressed) {
+	struct tinywl_server *server = ctx;
+	struct tinywl_keyboard *k;
+	wl_list_for_each(k, &server->keyboards, link) {
+		wlr_seat_set_keyboard(server->seat, k->wlr_keyboard);
+		wlr_seat_keyboard_notify_key(server->seat,
+			km_ops_time_ms(server), code, pressed
+			? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED);
+		return;
+	}
+}
+
+static void km_ops_raw_button(void *ctx, uint32_t button, bool pressed) {
+	struct tinywl_server *server = ctx;
+	wlr_seat_pointer_notify_button(server->seat, km_ops_time_ms(server),
+		button, pressed ? WL_POINTER_BUTTON_STATE_PRESSED
+		: WL_POINTER_BUTTON_STATE_RELEASED);
+}
+
 static struct km_ops km_ops_for_server(struct tinywl_server *server) {
 	struct km_ops ops = {
 		.ctx = server,
@@ -914,6 +1077,8 @@ static struct km_ops km_ops_for_server(struct tinywl_server *server) {
 		.touch_up = km_ops_touch_up,
 		.time_ms = km_ops_time_ms,
 		.wake = km_ops_wake,
+		.raw_key = km_ops_raw_key,
+		.raw_button = km_ops_raw_button,
 	};
 	return ops;
 }
@@ -1393,6 +1558,8 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 	toplevel_update_layout(toplevel);
 
 	focus_toplevel(toplevel);
+	overlay_sync(toplevel->server);
+	overlay_raise(toplevel->server->overlay);
 }
 
 static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
@@ -1636,10 +1803,13 @@ static void usage(FILE *f, const char *argv0) {
 		"  -w, --width PX          Logical resolution Android renders at (default 1920)\n"
 		"  -h, --height PX         Logical resolution Android renders at (default 1080)\n"
 		"  -r, --refresh MHZ       Refresh in mHz for DRM outputs (default 60000)\n"
-		"  -k, --keymap-dir DIR    Directory of *.json keymap profiles\n"
+		"  -k, --keymap-dir DIR    Directory of keymap profiles\n"
+		"      --scheme NAME       Scheme name to pick inside each app (e.g. 牛杰)\n"
 		"  -s, --startup CMD       Command to run once the socket is up\n"
 		"      --socket NAME       Socket name (default: auto, wayland-N)\n"
 		"      --log-level LEVEL   quiet, error, info or debug (default info)\n"
+		"      --hud               Start with the key hint HUD visible\n"
+		"      --control-socket P  Unix socket for GUI control commands\n"
 		"      --no-keys           Do not load any keymap, forward every key\n"
 		"      --check-keymaps     Validate profiles in --keymap-dir and exit\n"
 		"  -V, --version           Print version and exit\n"
@@ -1680,8 +1850,10 @@ int main(int argc, char *argv[]) {
 	int cfg_w = 1920, cfg_h = 1080, cfg_r = 60000;
 	const char *keymap_dir = NULL;
 	const char *socket_name = NULL;
+	const char *schema_opt = NULL;
+	const char *ctl_path = NULL;
 	const char *log_level = "info";
-	bool no_keys = false, check_keymaps = false;
+	bool no_keys = false, check_keymaps = false, hud_start = false;
 
 	static const struct option long_opts[] = {
 		{ "width", required_argument, NULL, 'w' },
@@ -1691,7 +1863,10 @@ int main(int argc, char *argv[]) {
 		{ "startup", required_argument, NULL, 's' },
 		{ "socket", required_argument, NULL, 1001 },
 		{ "log-level", required_argument, NULL, 1002 },
+		{ "scheme", required_argument, NULL, 1006 },
+		{ "control-socket", required_argument, NULL, 1008 },
 		{ "no-keys", no_argument, NULL, 1003 },
+		{ "hud", no_argument, NULL, 1007 },
 		{ "check-keymaps", no_argument, NULL, 1004 },
 		{ "version", no_argument, NULL, 'V' },
 		{ "help", no_argument, NULL, 1005 },
@@ -1721,6 +1896,15 @@ int main(int argc, char *argv[]) {
 			break;
 		case 1002:
 			log_level = optarg;
+			break;
+		case 1006:
+			schema_opt = optarg;
+			break;
+		case 1007:
+			hud_start = true;
+			break;
+		case 1008:
+			ctl_path = optarg;
 			break;
 		case 1003:
 			no_keys = true;
@@ -1756,7 +1940,7 @@ int main(int argc, char *argv[]) {
 
 	if (check_keymaps) {
 		struct km_ops ops = {0};
-		struct km *km = km_load(keymap_dir, &ops);
+		struct km *km = km_load(keymap_dir, schema_opt, &ops);
 		int n = km_dump(km);
 		km_destroy(km);
 		if (n == 0) {
@@ -1768,6 +1952,7 @@ int main(int argc, char *argv[]) {
 	}
 
 	struct tinywl_server server = {0};
+	server.ctl_fd = -1;
 	server.cfg_width = cfg_w;
 	server.cfg_height = cfg_h;
 	server.cfg_refresh = cfg_r;
@@ -1935,7 +2120,8 @@ int main(int argc, char *argv[]) {
 	 * startup command if requested. */
 	if (keymap_dir != NULL) {
 		struct km_ops ops = km_ops_for_server(&server);
-		server.keymap = km_load(keymap_dir, &ops);
+		server.keymap = km_load(keymap_dir, NULL, &ops);
+		server.keymap_dir = keymap_dir;
 		if (server.keymap == NULL) {
 			wlr_log(WLR_ERROR, "no usable keymap profile in %s", keymap_dir);
 		} else {
@@ -1945,6 +2131,15 @@ int main(int argc, char *argv[]) {
 				km_timer_cb, &server);
 		}
 	}
+	server.hud_visible = hud_start;
+	server.overlay = overlay_create(&server.scene->tree, cfg_w, cfg_h,
+		wl_display_get_event_loop(server.wl_display));
+	if (server.overlay != NULL && server.keymap != NULL)
+		overlay_sync(&server);
+	if (schema_opt != NULL)
+		snprintf(server.scheme, sizeof(server.scheme), "%s", schema_opt);
+	if (ctl_path != NULL && ctl_init(&server, ctl_path) == 0)
+		wlr_log(WLR_INFO, "control socket at %s", ctl_path);
 
 	setenv("WAYLAND_DISPLAY", socket, true);
 	if (startup_cmd) {
@@ -1965,6 +2160,10 @@ int main(int argc, char *argv[]) {
 	 * server. */
 	wl_display_destroy_clients(server.wl_display);
 
+	if (server.ctl_src != NULL) wl_event_source_remove(server.ctl_src);
+	if (server.ctl_fd >= 0) close(server.ctl_fd);
+	if (ctl_path != NULL) unlink(ctl_path);
+	overlay_destroy(server.overlay);
 	km_destroy(server.keymap);
 	if (server.km_timer != NULL)
 		wl_event_source_remove(server.km_timer);

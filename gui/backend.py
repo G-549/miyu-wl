@@ -1,0 +1,339 @@
+"""Backend for the Miyu WL dashboard: Waydroid + miyu-wl control via sockets."""
+import os
+import socket
+import subprocess
+import sys
+import time
+
+from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer
+
+from pathlib import Path
+
+
+def _run_dir():
+    return os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+
+
+def _config_dir():
+    base = os.environ.get("XDG_CONFIG_HOME")
+    if base:
+        return Path(base) / "miyu-wl"
+    return Path.home() / ".config" / "miyu-wl"
+
+
+class Backend(QObject):
+    changed = Signal()
+    logChanged = Signal()
+
+    def __init__(self, compositor_path=None, keymap_dir=None):
+        super().__init__()
+        self._compositor = Path(compositor_path or os.environ.get(
+            "MIYU_WL", "/usr/bin/miyu-wl"))
+        self._keymap_dir = Path(keymap_dir or os.environ.get(
+            "MIYU_WL_KEYMAPS", _config_dir() / "keymaps"))
+        self._log = Path(os.environ.get("MIYU_WL_LOG", "/tmp/miyu-wl.log"))
+        self._socket = Path(_run_dir()) / "wayland-0"
+        self._ctl = Path(_run_dir()) / "miyu-wl.ctl"
+        self._width, self._height = 1280, 720
+        self._scheme = ""
+        self._apps = []
+        self._bindings = []
+        self._schemes = []
+        self._hud = False
+        self._proc = None
+        self._waydroid_proc = None
+        self._log_text = ""
+        self._timer = QTimer(self)
+        self._timer.setInterval(2000)
+        self._timer.timeout.connect(self.refreshStatus)
+        self._timer.start()
+
+    # ---- helpers ----
+
+    def _env(self, display=None):
+        env = dict(os.environ)
+        env["XDG_RUNTIME_DIR"] = _run_dir()
+        env["WAYLAND_DISPLAY"] = display or self._socket.name
+        env.pop("DISPLAY", None)
+        return env
+
+    def _ctl_send(self, line):
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(1.0)
+                s.connect(str(self._ctl))
+                s.sendall((line + "\n").encode())
+            return True
+        except OSError:
+            return False
+
+    def _waydroid(self, *args, timeout=20):
+        try:
+            r = subprocess.run(["waydroid", *args], env=self._env(),
+                               capture_output=True, text=True, timeout=timeout)
+            return r.returncode, (r.stdout or "") + (r.stderr or "")
+        except Exception as exc:  # noqa: BLE001
+            return 1, str(exc)
+
+    # ---- properties ----
+
+    @Property(bool, notify=changed)
+    def running(self):
+        return self._proc is not None and self._proc.poll() is None
+
+    @Property(str, notify=changed)
+    def compositorStatus(self):
+        return "运行中" if self.running else "未运行"
+
+    @Property(str, notify=changed)
+    def waydroidStatus(self):
+        rc, out = self._waydroid("status", timeout=4)
+        if rc != 0:
+            return "不可用"
+        for line in out.splitlines():
+            if line.startswith("Container:"):
+                return line.split(":", 1)[1].strip()
+        return "未知"
+
+    @Property("QVariantList", notify=changed)
+    def apps(self):
+        return self._apps
+
+    @Property("QVariantList", notify=changed)
+    def bindings(self):
+        return self._bindings
+
+    @Property("QVariantList", notify=changed)
+    def schemes(self):
+        return self._schemes
+
+    @Property(str, notify=changed)
+    def keymapDir(self):
+        return str(self._keymap_dir)
+
+    @Property(bool, notify=changed)
+    def hudVisible(self):
+        return self._hud
+
+    @Property(str, notify=changed)
+    def logPath(self):
+        return str(self._log)
+
+    @Property(str, notify=logChanged)
+    def logText(self):
+        return self._log_text
+
+    # ---- actions ----
+
+    @Slot()
+    def refreshAll(self):
+        self.refreshApps()
+        self.refreshSchemes()
+        self.refreshBindings()
+        self.refreshStatus()
+
+    @Slot()
+    def refreshStatus(self):
+        if self._proc is not None and self._proc.poll() is not None:
+            self._proc = None
+        self.changed.emit()
+
+    @Slot()
+    def startCompositor(self):
+        if self.running:
+            return
+        self._socket.unlink(missing_ok=True)
+        args = [str(self._compositor), "--width", str(self._width),
+                "--height", str(self._height), "--keymap-dir",
+                str(self._keymap_dir), "--socket", self._socket.name,
+                "--control-socket", str(self._ctl), "--log-level", "info"]
+        if self._scheme:
+            args += ["--scheme", self._scheme]
+        host_display = os.environ.get("WAYLAND_DISPLAY", "wayland-1")
+        env = self._env(display=host_display)
+        self._log.parent.mkdir(parents=True, exist_ok=True)
+        logf = open(self._log, "ab")
+        self._proc = subprocess.Popen(args, env=env, stdout=logf,
+                                      stderr=subprocess.STDOUT,
+                                      start_new_session=True)
+        time.sleep(0.6)
+        self.changed.emit()
+
+    @Slot()
+    def stopCompositor(self):
+        self._ctl_send("quit")
+        if self._proc is not None:
+            try:
+                self._proc.terminate()
+            except OSError:
+                pass
+            self._proc = None
+        self.changed.emit()
+
+    @Slot(int, int)
+    def restartWithResolution(self, w, h):
+        self._width, self._height = int(w), int(h)
+        if self.running:
+            self.stopCompositor()
+            time.sleep(0.3)
+            self.startCompositor()
+
+    @Slot()
+    def startWaydroid(self):
+        self._waydroid("session", "stop", timeout=5)
+        self._waydroid("session", "start", timeout=60)
+
+    @Slot()
+    def stopWaydroid(self):
+        self._waydroid("session", "stop", timeout=10)
+
+    @Slot()
+    def showFullUI(self):
+        if self.running:
+            subprocess.Popen(["waydroid", "show-full-ui"], env=self._env())
+
+    @Slot()
+    def refreshApps(self):
+        rc, out = self._waydroid("app", "list", timeout=15)
+        apps = []
+        name = None
+        for line in out.splitlines():
+            if line.startswith("Name:"):
+                name = line[5:].strip()
+            elif line.startswith("packageName:") and name:
+                apps.append({"name": name, "package": line[12:].strip()})
+                name = None
+        self._apps = apps
+        self.changed.emit()
+
+    @Slot(str)
+    def launchApp(self, package):
+        if not package:
+            return
+        if self.running:
+            self._waydroid("app", "launch", package, timeout=30)
+
+    @Slot(str)
+    def installApk(self, path):
+        if path:
+            self._waydroid("app", "install", path, timeout=180)
+
+    @Slot()
+    def refreshSchemes(self):
+        schemes = set()
+        if self._keymap_dir.is_dir():
+            for p in self._keymap_dir.glob("*.json"):
+                stem = p.stem
+                if "-" in stem:
+                    schemes.add(stem.split("-", 1)[1])
+            for sub in self._keymap_dir.iterdir():
+                if sub.is_dir():
+                    for p in sub.glob("*.json"):
+                        if sub.name not in ("default",):
+                            schemes.add(p.stem)
+        self._schemes = sorted(s for s in schemes if s) or ["default"]
+        self.changed.emit()
+
+    @Slot(str)
+    def setScheme(self, scheme):
+        self._scheme = scheme
+        self._ctl_send("scheme " + scheme)
+        self.refreshBindings()
+
+    @Slot()
+    def reloadKeymaps(self):
+        self._ctl_send("reload")
+        self.refreshBindings()
+
+    @Slot()
+    def toggleHud(self):
+        self._hud = not self._hud
+        self._ctl_send("hud on" if self._hud else "hud off")
+        self.changed.emit()
+
+    @Slot()
+    def refreshBindings(self):
+        # Read the profile for the selected scheme straight from files for the list,
+        # but ask the compositor if possible (it knows the merged result).
+        bindings = []
+        if self._keymap_dir.is_dir():
+            want = self._scheme
+            files = sorted(self._keymap_dir.glob("*.json"))
+            for sub in self._keymap_dir.iterdir():
+                if sub.is_dir():
+                    files += sorted(sub.glob("*.json"))
+            for p in files:
+                stem = p.stem
+                sch = stem.split("-", 1)[1] if "-" in stem else "default"
+                if want and sch != want and sch != "default":
+                    continue
+                try:
+                    import json
+                    data = json.load(open(p, encoding="utf-8"))
+                except Exception:
+                    continue
+                if "keymaps" in data:
+                    stats = {"Click": "tap", "BunchClick": "bunch",
+                             "Observe": "look", "Macro": "macro"}
+                    for k in data["keymaps"]:
+                        pos = k.get("rel_work_position") or {}
+                        key = (k.get("key") or {}).get("text", "")
+                        bindings.append({
+                            "key": key, "type": stats.get(k.get("type"), k.get("type", "")),
+                            "x": float(pos.get("rel_x", 0.5)),
+                            "y": float(pos.get("rel_y", 0.5)),
+                        })
+                elif "bindings" in data:
+                    for b in data["bindings"]:
+                        bindings.append({
+                            "key": b.get("key", ""), "type": b.get("type", ""),
+                            "x": float(b.get("x", 0.5)), "y": float(b.get("y", 0.5)),
+                        })
+        self._bindings = bindings
+        self.changed.emit()
+
+    @Slot()
+    def readLog(self):
+        try:
+            if self._log.exists():
+                text = self._log.read_text(errors="replace")[-200000:]
+            else:
+                text = "(日志不存在)"
+        except OSError as exc:
+            text = str(exc)
+        self._log_text = text
+        self.logChanged.emit()
+
+    @Slot()
+    def openLog(self):
+        subprocess.Popen(["xdg-open", str(self._log)])
+
+    @Slot()
+    def screenshot(self):
+        out = Path(os.environ.get("XDG_PICTURES_DIR", str(Path.home() / "Pictures")))
+        out.mkdir(parents=True, exist_ok=True)
+        target = out / time.strftime("miyu-wl-%Y%m%d-%H%M%S.png")
+        try:
+            subprocess.run(["grim", str(target)], env=self._env(), timeout=10)
+        except Exception:
+            pass
+
+
+def main():
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtQml import QQmlApplicationEngine
+    from PySide6.QtCore import QUrl
+
+    app = QGuiApplication(sys.argv)
+    engine = QQmlApplicationEngine()
+    backend = Backend()
+    engine.rootContext().setContextProperty("backend", backend)
+    qml = Path(__file__).with_name("Main.qml")
+    engine.load(QUrl.fromLocalFile(str(qml)))
+    if not engine.rootObjects():
+        return 1
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
