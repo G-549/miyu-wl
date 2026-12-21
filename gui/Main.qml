@@ -110,6 +110,7 @@ ApplicationWindow {
                         Label { text: "键位目录:"; }
                         Label { text: backend.keymapDir; elide: Text.ElideMiddle; Layout.fillWidth: true }
                         Button { text: "重新加载"; onClicked: backend.reloadKeymaps() }
+                        Button { text: "编辑器…"; onClicked: editorWin.show() }
                         Button {
                             text: backend.hudVisible ? "隐藏提示 (F12)" : "显示提示 (F12)"
                             onClicked: backend.toggleHud()
@@ -216,6 +217,12 @@ ApplicationWindow {
             width: 420
         }
         onAccepted: backend.importKeymap(keymapPath.text)
+    }
+
+    KeymapEditor {
+        id: editorWin
+        appId: "com.netease.tom"
+        scheme: schemeBox.currentText
     }
 
     function refreshAll() { backend.refreshAll() }

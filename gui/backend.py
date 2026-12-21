@@ -1,4 +1,5 @@
 """Backend for the Miyu WL dashboard: Waydroid + miyu-wl control via sockets."""
+import json
 import os
 import socket
 import subprocess
@@ -212,6 +213,110 @@ class Backend(QObject):
             return
         if self.running:
             self._waydroid("app", "launch", package, timeout=30)
+
+    @Slot(str, str, result="QVariantList")
+    def editableBindings(self, app, scheme):
+        data = self._read_profile(app, scheme)
+        out = []
+        for b in data.get("bindings", []):
+            out.append({
+                "key": b.get("key", ""),
+                "type": b.get("type", "tap"),
+                "x": float(b.get("x", 0.5)),
+                "y": float(b.get("y", 0.5)),
+                "x2": float(b.get("x2", b.get("x", 0.5))),
+                "y2": float(b.get("y2", b.get("y", 0.5))),
+                "ms": int(b.get("ms", 140)),
+                "hold": int(b.get("hold", 0)),
+            })
+        return out
+
+    def _profile_path(self, app, scheme):
+        safe_app = app or "default"
+        safe_scheme = scheme or "default"
+        return self._keymap_dir / safe_app / (safe_scheme + ".json")
+
+    def _read_profile(self, app, scheme):
+        p = self._profile_path(app, scheme)
+        if p.exists():
+            try:
+                return json.loads(p.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                return {}
+        # fall back to a matching schema-less or MuMu profile to seed the editor
+        if self._keymap_dir.is_dir():
+            candidates = []
+            for f in self._keymap_dir.glob("*.json"):
+                if f.stem.endswith("-" + (scheme or "")) or f.stem == (app or ""):
+                    candidates.append(f)
+            for f in candidates:
+                try:
+                    raw = json.loads(f.read_text(encoding="utf-8"))
+                except Exception:  # noqa: BLE001
+                    continue
+                if "keymaps" in raw:
+                    out = {"app": app, "scheme": scheme, "bindings": []}
+                    for k in raw["keymaps"]:
+                        pos = k.get("rel_work_position") or {}
+                        key = (k.get("key") or {}).get("text", "")
+                        t = k.get("type", "")
+                        if t == "Click":
+                            out["bindings"].append({"key": key, "type": "tap",
+                                "x": pos.get("rel_x", 0.5), "y": pos.get("rel_y", 0.5)})
+                        elif t == "BunchClick":
+                            out["bindings"].append({"key": key, "type": "bunch",
+                                "x": pos.get("rel_x", 0.5), "y": pos.get("rel_y", 0.5)})
+                        elif t == "Observe":
+                            out["bindings"].append({"key": key, "type": "look",
+                                "x": pos.get("rel_x", 0.5), "y": pos.get("rel_y", 0.5)})
+                        elif t == "Macro":
+                            out["bindings"].append({"key": key, "type": "macro",
+                                "x": pos.get("rel_x", 0.5), "y": pos.get("rel_y", 0.5)})
+                    return out
+        return {"app": app, "scheme": scheme, "bindings": []}
+
+    @Slot(str, str, str)
+    def saveBindings(self, app, scheme, bindingsJson):
+        try:
+            bindings = json.loads(bindingsJson)
+        except Exception:  # noqa: BLE001
+            return
+        p = self._profile_path(app, scheme)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        profile = {"app": app or "default", "scheme": scheme or "default",
+                   "bindings": []}
+        for b in bindings:
+            item = {"type": b.get("type", "tap"),
+                    "key": b.get("key", "KEY_A"),
+                    "x": round(float(b.get("x", 0.5)), 4),
+                    "y": round(float(b.get("y", 0.5)), 4)}
+            t = item["type"]
+            if t == "swipe":
+                item["from"] = [item["x"], item["y"]]
+                item["to"] = [round(float(b.get("x2", 0.5)), 4),
+                              round(float(b.get("y2", 0.5)), 4)]
+                item["ms"] = max(20, int(b.get("ms", 140)))
+                item.pop("x"); item.pop("y")
+            elif t == "tap" or t == "bunch":
+                item["hold"] = int(b.get("hold", 0))
+            elif t == "look":
+                item["sensitivity"] = 1.0
+            elif t == "macro":
+                pass
+            profile["bindings"].append(item)
+        p.write_text(json.dumps(profile, ensure_ascii=False, indent=2), encoding="utf-8")
+        self._ctl_send("reload")
+        self.refreshBindings()
+
+    @Slot(str, result=str)
+    def captureBackground(self, app):
+        """Grab the current compositor output into a PNG for the keymap editor."""
+        target = Path(_run_dir()) / "miyu-wl-bg.png"
+        try:
+            subprocess.run(["grim", str(target)], env=self._env(), timeout=10)
+        except Exception:  # noqa: BLE001
+            return ""
+        return target.as_uri() + "?t=" + str(int(time.time() * 1000))
 
     @Slot(str)
     def importKeymap(self, path):
