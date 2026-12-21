@@ -31,7 +31,22 @@ without touching Waydroid or its images.
 
 ## Install
 
-Arch Linux, from source:
+The ordinary way — clone, run the installer, done:
+
+```sh
+git clone https://github.com/G-549/miyu-wl
+cd miyu-wl
+./install.sh
+```
+
+`install.sh` checks dependencies (Arch: installs missing ones with pacman, builds
+wlroots 0.21 from source if the repos do not ship it yet), builds, runs the tests
+and installs to `/usr`. Other options: `--prefix=$HOME/.local`, `--no-build`,
+`-y`, `--help`.
+
+Then start the console: `miyu-wl-ui` (or "Miyu WL Console" in the app menu).
+
+Manual build, Arch Linux:
 
 ```sh
 sudo pacman -S --needed base-devel cmake pkgconf wlroots wayland \

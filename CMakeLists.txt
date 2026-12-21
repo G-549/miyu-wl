@@ -83,7 +83,8 @@ install(PROGRAMS gui/miyu-wl-ui
     DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(DIRECTORY gui/
     DESTINATION ${CMAKE_INSTALL_DATADIR}/miyu-wl/gui
-    FILES_MATCHING PATTERN "*.qml" PATTERN "*.py")
+    FILES_MATCHING PATTERN "*.qml" PATTERN "*.py"
+    PATTERN "__pycache__" EXCLUDE)
 install(PROGRAMS host/miyu-wl-ctl
     DESTINATION ${CMAKE_INSTALL_BINDIR})
 configure_file(host/waydroid-ctl.policy.in
