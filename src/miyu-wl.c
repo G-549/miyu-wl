@@ -341,6 +341,7 @@ static void keyboard_handle_key(
 				event->time_msec)) {
 		overlay_sync(server);
 		keyboard_highlight(server, event->keycode);
+		wlr_log(WLR_INFO, "keymap: key %u handled by profile", event->keycode);
 		return;
 	}
 
