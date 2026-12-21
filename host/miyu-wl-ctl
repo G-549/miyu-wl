@@ -738,19 +738,24 @@ def cmd_shared(args):
             return 1
         dest = os.path.join(media, target)
         os.makedirs(dest, exist_ok=True)
-        # unmount first if already a mount
         run(["umount", "-n", "-l", dest], check=False)
-        run(["mount", "--bind", src, dest], check=False)
-        u = caller_user()
-        if u:
-            os.chown(dest, u.pw_uid, u.pw_gid)
+        # Android sees /sdcard as uid 1023 (media_rw); bindfs gives the host
+        # directory to Android while keeping host ownership intact.
+        if shutil.which("bindfs"):
+            run(["bindfs", "-u", "1023", "-g", "1023", src, dest], check=False)
+        else:
+            run(["mount", "--bind", src, dest], check=False)
+            run(["chmod", "-R", "a+rX", dest], check=False)
         st = [s for s in st if s.get("target") != target]
         st.append({"source": src, "target": target})
         save_json(SHARED_STATE, st)
         print(json.dumps({"added": target, "dest": dest}))
         return 0
     if args.action == "remove":
-        target = args.target
+        target = args.target or args.source
+        if not target:
+            eprint("miyu-wl-ctl: shared remove needs the Android folder name")
+            return 1
         dest = os.path.join(media, target)
         run(["umount", "-n", "-l", dest], check=False)
         try:
