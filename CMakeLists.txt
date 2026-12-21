@@ -46,6 +46,9 @@ target_link_libraries(keymap-test PRIVATE PkgConfig::JSONC PkgConfig::EVDEV m)
 add_test(NAME keymap
     COMMAND keymap-test ${CMAKE_CURRENT_SOURCE_DIR}/keymaps
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
+add_test(NAME import
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/import_test.sh
+        $<TARGET_FILE:miyu-wl>)
 
 # ---- install ----
 install(TARGETS miyu-wl RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
@@ -61,6 +64,8 @@ install(FILES
     DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES data/miyu-wl.svg
     DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+install(FILES data/miyu-wl-ui.desktop
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES data/miyu-wl.1
     DESTINATION ${CMAKE_INSTALL_MANDIR}/man1)
 install(FILES
@@ -74,3 +79,8 @@ install(DIRECTORY keymaps/
     FILES_MATCHING PATTERN "*.json")
 install(FILES README.md LICENSE
     DESTINATION ${CMAKE_INSTALL_DOCDIR})
+install(PROGRAMS gui/miyu-wl-ui
+    DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(DIRECTORY gui/
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/miyu-wl/gui
+    FILES_MATCHING PATTERN "*.qml" PATTERN "*.py")

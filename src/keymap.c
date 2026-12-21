@@ -2,6 +2,7 @@
 #include "keymap.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <dirent.h>
 #include <json-c/json.h>
 #include <libevdev/libevdev.h>
@@ -135,6 +136,7 @@ struct km_profile {
 	char *scheme;
 	struct km_binding *b;
 	int nb;
+	bool from_mumu;
 };
 
 struct km {
@@ -864,6 +866,7 @@ static void load_file(struct km *km, const char *path, const char *fname,
 		dash = strchr(stem, '-');
 		sch = (dash && dash[1]) ? dash + 1 : "default";
 		parse_mumu_profile(&p, root, app, sch);
+		p.from_mumu = true;
 	} else {
 		/* our schema: app from "app" or the containing directory, scheme from
 		 * "scheme" or the filename stem */
@@ -991,8 +994,9 @@ int km_dump(struct km *km) {
 	return total;
 }
 
-/* Exact app_id, then without a leading "waydroid.", then "default". If a
- * scheme is set, a profile with a matching scheme wins. */
+/* Exact app_id, then without a leading "waydroid.", then "default". With a
+ * scheme set only profiles carrying that scheme match. Hand-written profiles
+ * win over imported MuMu ones when both cover the same app/scheme. */
 static struct km_profile *find_profile(struct km *km, const char *app) {
 	struct km_profile *def = NULL;
 	const char *bare;
@@ -1000,18 +1004,38 @@ static struct km_profile *find_profile(struct km *km, const char *app) {
 	if (km == NULL || km->nprofiles == 0) return NULL;
 	if (app == NULL) app = "";
 	bare = strncmp(app, "waydroid.", 9) == 0 ? app + 9 : app;
-	for (int i = 0; i < km->nprofiles; i++) {
-		struct km_profile *p = &km->profiles[i];
-		bool match_app = (app[0] && strcmp(p->app, app) == 0) ||
-			(bare[0] && strcmp(p->app, bare) == 0);
-		if (match_app) {
-			if (km->scheme == NULL || (p->scheme != NULL &&
-					strcmp(p->scheme, km->scheme) == 0))
-				return p;
-			if (def == NULL) def = p; /* same app, another scheme */
-			continue;
+
+	for (int pass = 0; pass < 2; pass++) {
+		for (int i = 0; i < km->nprofiles; i++) {
+			struct km_profile *p = &km->profiles[i];
+			bool match_app;
+			if (pass == 0 && p->from_mumu) continue;
+			if (pass == 1 && !p->from_mumu) continue;
+			if (km->scheme != NULL &&
+					(p->scheme == NULL || strcmp(p->scheme, km->scheme) != 0))
+				continue;
+			match_app = (app[0] && strcmp(p->app, app) == 0) ||
+				(bare[0] && strcmp(p->app, bare) == 0);
+			if (match_app) return p;
+			if (strcmp(p->app, "default") == 0 && def == NULL) def = p;
 		}
-		if (strcmp(p->app, "default") == 0 && def == NULL) def = p;
+	}
+	/* no scheme match: fall back to any scheme for that app, then default */
+	if (km->scheme != NULL) {
+		for (int i = 0; i < km->nprofiles; i++) {
+			struct km_profile *p = &km->profiles[i];
+			bool match_app = (app[0] && strcmp(p->app, app) == 0) ||
+				(bare[0] && strcmp(p->app, bare) == 0);
+			if (match_app && def == NULL) def = p;
+		}
+	}
+	if (def == NULL) {
+		for (int i = 0; i < km->nprofiles; i++) {
+			if (strcmp(km->profiles[i].app, "default") == 0) {
+				def = &km->profiles[i];
+				break;
+			}
+		}
 	}
 	return def;
 }
@@ -1628,4 +1652,129 @@ bool km_tick(struct km *km) {
 	}
 
 	return busy;
+}
+
+/* ---- import and list ---- */
+
+int km_import(const char *keymap_dir, const char *source) {
+	struct stat st;
+	char dest[1024];
+	int copied = 0;
+	if (keymap_dir == NULL || source == NULL) return -1;
+	snprintf(dest, sizeof(dest), "%s/imported", keymap_dir);
+	mkdir(keymap_dir, 0755);
+	if (mkdir(dest, 0755) != 0 && errno != EEXIST) return -1;
+	if (stat(source, &st) != 0) return -1;
+	if (S_ISDIR(st.st_mode)) {
+		DIR *d = opendir(source);
+		struct dirent *de;
+		if (d == NULL) return -1;
+		while ((de = readdir(d)) != NULL) {
+			char src[1024], dst[1024];
+			FILE *in, *outf;
+			char buf[65536];
+			size_t n;
+			if (!ends_with_json(de->d_name)) continue;
+			snprintf(src, sizeof(src), "%s/%s", source, de->d_name);
+			snprintf(dst, sizeof(dst), "%s/%s", dest, de->d_name);
+			in = fopen(src, "rb");
+			if (in == NULL) continue;
+			outf = fopen(dst, "wb");
+			if (outf == NULL) { fclose(in); continue; }
+			while ((n = fread(buf, 1, sizeof(buf), in)) > 0)
+				fwrite(buf, 1, n, outf);
+			fclose(in);
+			fclose(outf);
+			copied++;
+		}
+		closedir(d);
+		return copied;
+	}
+	if (S_ISREG(st.st_mode) && ends_with_json(source)) {
+		const char *base = strrchr(source, '/');
+		FILE *in, *outf;
+		char buf[65536];
+		size_t n;
+		base = base ? base + 1 : source;
+		snprintf(dest, sizeof(dest), "%s/imported/%s", keymap_dir, base);
+		in = fopen(source, "rb");
+		if (in == NULL) return -1;
+		outf = fopen(dest, "wb");
+		if (outf == NULL) { fclose(in); return -1; }
+		while ((n = fread(buf, 1, sizeof(buf), in)) > 0)
+			fwrite(buf, 1, n, outf);
+		fclose(in);
+		fclose(outf);
+		return 1;
+	}
+	return -1;
+}
+
+int km_list_schemes(const char *keymap_dir, char *out, size_t out_size) {
+	DIR *d;
+	struct dirent *de;
+	size_t used = 0;
+	int count = 0;
+	if (out_size == 0) return 0;
+	out[0] = '\0';
+	if (keymap_dir == NULL) return 0;
+	d = opendir(keymap_dir);
+	if (d == NULL) return 0;
+	while ((de = readdir(d)) != NULL) {
+		char path[1024], stem[256];
+		char *dash;
+		size_t n;
+		if (!ends_with_json(de->d_name) && de->d_name[0] != '.') {
+			/* one level of subdirectories holds schema files or imports */
+			struct stat st;
+			snprintf(path, sizeof(path), "%s/%s", keymap_dir, de->d_name);
+			if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
+				DIR *sd = opendir(path);
+				struct dirent *se;
+				if (sd == NULL) continue;
+				while ((se = readdir(sd)) != NULL) {
+					char app[256], sch[256];
+					if (!ends_with_json(se->d_name)) continue;
+					snprintf(stem, sizeof(stem), "%s", se->d_name);
+					n = strlen(stem);
+					stem[n - 5] = '\0';
+					dash = strchr(stem, '-');
+					if (dash != NULL) {
+						*dash = '\0';
+						snprintf(app, sizeof(app), "%s", stem);
+						snprintf(sch, sizeof(sch), "%s", dash + 1);
+					} else {
+						snprintf(app, sizeof(app), "%s", de->d_name);
+						snprintf(sch, sizeof(sch), "%s", stem);
+					}
+					used += (size_t)snprintf(out + used,
+						out_size > used ? out_size - used : 0,
+						"%s\t%s\t%s\n", app, sch, de->d_name);
+					if (used >= out_size) { closedir(sd); closedir(d); return count; }
+					count++;
+				}
+				closedir(sd);
+			}
+			continue;
+		}
+		if (!ends_with_json(de->d_name)) continue;
+		snprintf(stem, sizeof(stem), "%s", de->d_name);
+		n = strlen(stem);
+		stem[n - 5] = '\0';
+		dash = strchr(stem, '-');
+		if (dash != NULL) {
+			*dash = '\0';
+			used += (size_t)snprintf(out + used,
+				out_size > used ? out_size - used : 0,
+				"%s\t%s\tflat\n", stem, dash + 1);
+		} else {
+			used += (size_t)snprintf(out + used,
+				out_size > used ? out_size - used : 0,
+				"%s\t%s\tflat\n", stem, "default");
+		}
+		if (used >= out_size) break;
+		count++;
+	}
+	closedir(d);
+	return count;
 }

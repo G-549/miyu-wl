@@ -214,6 +214,12 @@ class Backend(QObject):
             self._waydroid("app", "launch", package, timeout=30)
 
     @Slot(str)
+    def importKeymap(self, path):
+        self._ctl_send("import " + path)
+        self.refreshSchemes()
+        self.refreshBindings()
+
+    @Slot(str)
     def installApk(self, path):
         if path:
             self._waydroid("app", "install", path, timeout=180)
@@ -221,6 +227,20 @@ class Backend(QObject):
     @Slot()
     def refreshSchemes(self):
         schemes = set()
+        try:
+            r = subprocess.run([str(self._compositor), "--list-schemes",
+                                "--keymap-dir", str(self._keymap_dir)],
+                               capture_output=True, text=True, timeout=5)
+            for line in r.stdout.splitlines():
+                parts = line.split("\t")
+                if len(parts) >= 2 and parts[0] in ("com.netease.tom", "default") or len(parts) >= 2:
+                    schemes.add(parts[1])
+        except Exception:
+            pass
+        if schemes:
+            self._schemes = sorted(schemes)
+            self.changed.emit()
+            return
         if self._keymap_dir.is_dir():
             for p in self._keymap_dir.glob("*.json"):
                 stem = p.stem

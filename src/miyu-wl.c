@@ -993,6 +993,12 @@ static int ctl_read_cb(int fd, uint32_t mask, void *data) {
 				overlay_set_editor(server->overlay, on, 0.5, 0.5);
 		} else if (strcmp(line, "quit") == 0) {
 			wl_display_terminate(server->wl_display);
+		} else if (strncmp(line, "import ", 7) == 0) {
+			int n = km_import(server->keymap_dir, line + 7);
+			if (n > 0 && server->keymap != NULL) {
+				km_reload(server->keymap);
+				overlay_sync(server);
+			}
 		}
 	}
 	return 0;
@@ -1814,6 +1820,8 @@ static void usage(FILE *f, const char *argv0) {
 		"      --log-level LEVEL   quiet, error, info or debug (default info)\n"
 		"      --hud               Start with the key hint HUD visible\n"
 		"      --control-socket P  Unix socket for GUI control commands\n"
+		"      --import PATH       Import a MuMu keymap file or directory\n"
+		"      --list-schemes      List keymap app/scheme entries and exit\n"
 		"      --no-keys           Do not load any keymap, forward every key\n"
 		"      --check-keymaps     Validate profiles in --keymap-dir and exit\n"
 		"  -V, --version           Print version and exit\n"
@@ -1858,6 +1866,8 @@ int main(int argc, char *argv[]) {
 	const char *ctl_path = NULL;
 	const char *log_level = "info";
 	bool no_keys = false, check_keymaps = false, hud_start = false;
+	const char *import_src = NULL;
+	bool list_schemes = false;
 
 	static const struct option long_opts[] = {
 		{ "width", required_argument, NULL, 'w' },
@@ -1869,6 +1879,8 @@ int main(int argc, char *argv[]) {
 		{ "log-level", required_argument, NULL, 1002 },
 		{ "scheme", required_argument, NULL, 1006 },
 		{ "control-socket", required_argument, NULL, 1008 },
+		{ "import", required_argument, NULL, 1009 },
+		{ "list-schemes", no_argument, NULL, 1010 },
 		{ "no-keys", no_argument, NULL, 1003 },
 		{ "hud", no_argument, NULL, 1007 },
 		{ "check-keymaps", no_argument, NULL, 1004 },
@@ -1910,6 +1922,12 @@ int main(int argc, char *argv[]) {
 		case 1008:
 			ctl_path = optarg;
 			break;
+		case 1009:
+			import_src = optarg;
+			break;
+		case 1010:
+			list_schemes = true;
+			break;
 		case 1003:
 			no_keys = true;
 			break;
@@ -1942,6 +1960,22 @@ int main(int argc, char *argv[]) {
 	if (keymap_dir == NULL && !no_keys)
 		keymap_dir = default_keymap_dir();
 
+	if (import_src != NULL) {
+		int n = km_import(keymap_dir, import_src);
+		if (n < 0) {
+			fprintf(stderr, "miyu-wl: cannot import %s\n", import_src);
+			return 1;
+		}
+		printf("miyu-wl: imported %d file(s)\n", n);
+		return 0;
+	}
+	if (list_schemes) {
+		char out[8192];
+		int n = km_list_schemes(keymap_dir, out, sizeof(out));
+		fputs(out, stdout);
+		(void)n;
+		return 0;
+	}
 	if (check_keymaps) {
 		struct km_ops ops = {0};
 		struct km *km = km_load(keymap_dir, schema_opt, &ops);

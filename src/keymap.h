@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
 
 struct km;
 
@@ -58,5 +59,12 @@ bool km_tick(struct km *km);
 
 /* Print loaded profiles. Returns the binding count. */
 int km_dump(struct km *km);
+
+/* Copy a MuMu keymap file (or a directory of them) into <keymap_dir>/imported.
+ * Returns the number of files copied, or a negative value on error. */
+int km_import(const char *keymap_dir, const char *source);
+/* List schemes present in keymap_dir as "app<TAB>scheme<TAB>source" lines.
+ * Returns the number of lines written. */
+int km_list_schemes(const char *keymap_dir, char *out, size_t out_size);
 
 #endif

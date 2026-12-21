@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Miyu WL Console
+GenericName=Waydroid Manager
+Comment=Start, configure and keymap Waydroid with miyu-wl
+Exec=miyu-wl-ui
+Icon=miyu-wl
+Terminal=false
+Categories=System;Emulator;
+Keywords=Waydroid;Android;Keymap;HUD;
+StartupNotify=false
