@@ -188,11 +188,40 @@ and the loaded profiles.
 GitHub Actions runs the same steps on every push and pull request
 (`.github/workflows/ci.yml`).
 
+## HUD and keymap schemes
+
+`F12` inside the compositor window toggles the key hint HUD, or start with
+`--hud`. Every binding of the focused app's profile is drawn as a key badge at
+its screen position; pressing a bound key lights its badge up.
+
+`--scheme NAME` picks one profile out of several for the same app (for example
+the five MuMu character schemes for Tom and Jerry). Import NetEase MuMu keymap
+JSON files directly:
+
+```sh
+miyu-wl --import ~/Downloads/com.netease.tom-牛杰.json --keymap-dir ~/.config/miyu-wl/keymaps
+miyu-wl --list-schemes --keymap-dir ~/.config/miyu-wl/keymaps
+```
+
+Imported files land in `<keymap-dir>/imported/`. The importer understands
+`Click`, `BunchClick` (hold-to-repeat and one-off), `Observe` (look), and
+`Macro` with `click_rel`, `press_rel`, `release_rel`, `curve_rel`, `sleep`,
+`keyboard_press`/`keyboard_release`, and `start_loop`/`stop_loop`
+(`until_release` or a count).
+
+A running compositor can be driven through `--control-socket PATH`; the line
+protocol accepts `hud on|off|toggle`, `scheme NAME`, `reload`, `import PATH`,
+`editor on|off X Y` and `quit`. The installed `miyu-wl-ui` control panel
+(PySide6/QML) uses this socket to start/stop the compositor, list and launch
+apps, install APKs, pick resolution presets, import keymaps, switch schemes,
+toggle the HUD and read logs.
+
 ## Status
 
-Early, version 0.2.0. The compositor and the keymap engine build and are covered
-by a headless test. End-to-end verification against a live Waydroid session has
-not been done yet; the example keymap is a small sample, not a full MuMu layout.
+Beta, version 0.3.0. Unit and import tests, the headless compositor smoke test
+and a live Waydroid session (1280x720, MuMu 牛杰 scheme, HUD visible over the
+game) have been exercised. End-to-end game input via the HUD-imported MuMu
+keys has not been verified yet.
 
 ## Not doing
 
