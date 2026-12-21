@@ -61,6 +61,11 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     onClicked: apkDialog.open()
                 }
+                Button {
+                    text: "导入键位…"
+                    Layout.fillWidth: true
+                    onClicked: keymapDialog.open()
+                }
             }
         }
 
@@ -153,6 +158,12 @@ ApplicationWindow {
                         Button { text: "应用（重启合成器）"; onClicked: backend.restartWithResolution(wSpin.value, hSpin.value) }
                     }
                     RowLayout {
+                        Label { text: "分辨率"; }
+                        Button { text: "1280×720"; onClicked: backend.restartWithResolution(1280, 720) }
+                        Button { text: "1920×1080"; onClicked: backend.restartWithResolution(1920, 1080) }
+                        Button { text: "2560×1440"; onClicked: backend.restartWithResolution(2560, 1440) }
+                    }
+                    RowLayout {
                         Label { text: "Waydroid: " + backend.waydroidStatus }
                         Item { Layout.fillWidth: true }
                         Button { text: "启动 Waydroid"; onClicked: backend.startWaydroid() }
@@ -192,6 +203,19 @@ ApplicationWindow {
             width: 420
         }
         onAccepted: backend.installApk(apkPath.text)
+    }
+
+    Dialog {
+        id: keymapDialog
+        title: "导入键位"
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        Label { text: "MuMu 键位 JSON 文件或目录路径" }
+        TextField {
+            id: keymapPath
+            placeholderText: "/path/to/com.netease.tom-牛杰.json"
+            width: 420
+        }
+        onAccepted: backend.importKeymap(keymapPath.text)
     }
 
     function refreshAll() { backend.refreshAll() }
