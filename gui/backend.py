@@ -1,6 +1,7 @@
 """Backend for the Miyu WL dashboard: Waydroid + miyu-wl control via sockets."""
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -41,6 +42,12 @@ class Backend(QObject):
         self._bindings = []
         self._schemes = []
         self._hud = False
+        self._props = []
+        self._ext_catalog = []
+        self._ext_installed = {}
+        self._shared = []
+        self._scripts = []
+        self._ctl_bin = os.environ.get("MIYU_WL_CTL", "/usr/local/bin/miyu-wl-ctl")
         self._proc = None
         self._waydroid_proc = None
         self._log_text = ""
@@ -132,6 +139,19 @@ class Backend(QObject):
         self.refreshSchemes()
         self.refreshBindings()
         self.refreshStatus()
+
+    @Slot(int)
+    def switchPage(self, page):
+        if page == 2:
+            self.refreshProps()
+        elif page == 3:
+            self.refreshExtensions()
+        elif page == 4:
+            self.refreshShared()
+        elif page == 5:
+            self.refreshScripts()
+        elif page == 6:
+            self.readLog()
 
     @Slot()
     def refreshStatus(self):
@@ -328,6 +348,144 @@ class Backend(QObject):
     def installApk(self, path):
         if path:
             self._waydroid("app", "install", path, timeout=180)
+
+    # ---- privileged helper (miyu-wl-ctl via pkexec) ----
+
+    def _helper(self, *args, timeout=120):
+        exe = shutil.which("miyu-wl-ctl") or self._ctl_bin
+        env = dict(os.environ)
+        proxy = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
+        # pkexec drops the environment, so the proxy travels as an option
+        argv = [exe]
+        if proxy:
+            argv += ["--proxy", proxy]
+        argv += list(args)
+        if os.geteuid() != 0:
+            argv = ["pkexec", *argv]
+        env["WAYLAND_DISPLAY"] = os.environ.get("WAYLAND_DISPLAY", "")
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True,
+                               timeout=timeout, env=env)
+            return r.returncode, r.stdout, r.stderr
+        except Exception as exc:  # noqa: BLE001
+            return 1, "", str(exc)
+
+    def _helper_json(self, *args, timeout=120):
+        rc, out, err = self._helper(*args, timeout=timeout)
+        if rc != 0:
+            raise RuntimeError((err or out).strip() or f"helper failed ({rc})")
+        try:
+            return json.loads(out)
+        except Exception:  # noqa: BLE001
+            return None
+
+    @Property("QVariantList", notify=changed)
+    def props(self):
+        return self._props
+
+    @Slot()
+    def refreshProps(self):
+        try:
+            data = self._helper_json("props", "list", timeout=60) or {}
+            flat = []
+            for cat, label in (("persist", "Persist（运行中可改，重启会话生效）"),
+                               ("privileged", "Privileged（写入 waydroid.cfg）"),
+                               ("cfg", "Waydroid 配置")):
+                for p in data.get(cat, []):
+                    item = dict(p)
+                    item["category"] = label
+                    flat.append(item)
+            self._props = flat
+        except Exception:  # noqa: BLE001
+            self._props = []
+        self.changed.emit()
+
+    @Slot(str, str)
+    def setProp(self, nick, value):
+        self._helper("props", "set", nick, value)
+        self.refreshProps()
+
+    @Slot()
+    def resetProps(self):
+        self._helper("props", "reset")
+        self.refreshProps()
+
+    @Property("QVariantList", notify=changed)
+    def extCatalog(self):
+        return self._ext_catalog
+
+    @Property("QVariantMap", notify=changed)
+    def extInstalled(self):
+        return self._ext_installed
+
+    @Slot()
+    def refreshExtensions(self, force=False):
+        try:
+            cat = self._helper_json("ext", "refresh" if force else "list", timeout=120)
+            self._ext_catalog = (cat or {}).get("extensions", [])
+            inst = self._helper_json("ext", "installed", timeout=30)
+            self._ext_installed = inst or {}
+        except Exception:  # noqa: BLE001
+            pass
+        self.changed.emit()
+
+    @Slot(str, str, str)
+    def installExtension(self, eid, variant, android):
+        args = ["ext", "install", eid]
+        if variant:
+            args += ["--variant", variant]
+        if android:
+            args += ["--android", android]
+        self._helper(*args, timeout=3600)
+        self.refreshExtensions()
+
+    @Slot(str)
+    def removeExtension(self, eid):
+        self._helper("ext", "remove", eid)
+        self.refreshExtensions()
+
+    @Slot(str)
+    def waydroidAction(self, action):
+        rc, out, err = self._helper("waydroid", action, timeout=900)
+        self.refreshStatus()
+
+    @Property("QVariantList", notify=changed)
+    def sharedFolders(self):
+        return self._shared
+
+    @Slot()
+    def refreshShared(self):
+        try:
+            self._shared = self._helper_json("shared", "list", timeout=30) or []
+        except Exception:  # noqa: BLE001
+            self._shared = []
+        self.changed.emit()
+
+    @Slot(str, str)
+    def addShared(self, source, target):
+        self._helper("shared", "add", source, target or "")
+        self.refreshShared()
+
+    @Slot(str)
+    def removeShared(self, target):
+        self._helper("shared", "remove", target)
+        self.refreshShared()
+
+    @Property("QVariantList", notify=changed)
+    def scripts(self):
+        return self._scripts
+
+    @Slot()
+    def refreshScripts(self):
+        try:
+            self._scripts = self._helper_json("scripts", "list", timeout=30) or []
+        except Exception:  # noqa: BLE001
+            self._scripts = []
+        self.changed.emit()
+
+    @Slot(str)
+    def runScript(self, sid):
+        self._helper("scripts", "run", sid, timeout=600)
 
     @Slot()
     def refreshSchemes(self):

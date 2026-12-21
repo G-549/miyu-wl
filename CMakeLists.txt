@@ -64,7 +64,7 @@ install(FILES
     DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES data/miyu-wl.svg
     DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
-install(FILES data/miyu-wl-ui.desktop
+install(FILES data/miyu-wl-ctl.desktop
     DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES data/miyu-wl.1
     DESTINATION ${CMAKE_INSTALL_MANDIR}/man1)
@@ -84,3 +84,13 @@ install(PROGRAMS gui/miyu-wl-ui
 install(DIRECTORY gui/
     DESTINATION ${CMAKE_INSTALL_DATADIR}/miyu-wl/gui
     FILES_MATCHING PATTERN "*.qml" PATTERN "*.py")
+install(PROGRAMS host/miyu-wl-ctl
+    DESTINATION ${CMAKE_INSTALL_BINDIR})
+configure_file(host/waydroid-ctl.policy.in
+    ${CMAKE_CURRENT_BINARY_DIR}/org.miyuwl.ctl.policy @ONLY)
+install(FILES
+    ${CMAKE_CURRENT_BINARY_DIR}/org.miyuwl.ctl.policy
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/polkit-1/actions)
+install(DIRECTORY data/scripts/
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/miyu-wl/scripts
+    USE_SOURCE_PERMISSIONS)

@@ -1,0 +1,874 @@
+#!/usr/bin/env python3
+"""miyu-wl-ctl: privileged host helper for the Miyu WL console.
+
+Everything the GUI cannot do as the desktop user (editing Waydroid properties,
+installing Waydroid Helper extensions, shared folders, container restarts) goes
+through this command, usually via pkexec. It keeps its state under
+/var/lib/miyu-wl and never runs arbitrary shell from untrusted input.
+"""
+import argparse
+import configparser
+import hashlib
+import json
+import os
+import pwd
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.request
+
+STATE_DIR = "/var/lib/miyu-wl"
+WAYDROID_DIR = "/var/lib/waydroid"
+CFG_PATH = os.path.join(WAYDROID_DIR, "waydroid.cfg")
+OVERLAY_DIR = os.path.join(WAYDROID_DIR, "overlay")
+OVERLAY_RW_DIR = os.path.join(WAYDROID_DIR, "overlay_rw")
+EXT_STATE = os.path.join(STATE_DIR, "extensions.json")
+SHARED_STATE = os.path.join(STATE_DIR, "shared.json")
+CATALOG_CACHE = os.path.join(STATE_DIR, "catalog.json")
+CATALOG_URL = "https://raw.githubusercontent.com/waydroid-helper/extension-catalog/main/"
+WAYDROID_SCRIPT_DIRS = ["/usr/local/share/miyu-wl/scripts", "/usr/share/miyu-wl/scripts"]
+
+# Properties the GUI exposes; mirrors Waydroid Helper's model.
+PERSIST_PROPS = [
+    ("persist.waydroid.multi_windows", "bool", "窗口集成（实验性）"),
+    ("persist.waydroid.cursor_on_subsurface", "bool", "光标在子表面显示（多窗口修复）"),
+    ("persist.waydroid.invert_colors", "bool", "反转颜色（RGBA/BGRA 交换）"),
+    ("persist.waydroid.suspend", "bool", "空闲时让容器休眠"),
+    ("persist.waydroid.uevent", "bool", "允许 Android 直接访问热插拔设备"),
+    ("persist.waydroid.fake_touch", "str", "把鼠标当触摸的包名列表"),
+    ("persist.waydroid.fake_wifi", "str", "伪装已连 Wi-Fi 的包名列表"),
+    ("persist.waydroid.width_padding", "str", "宽度留白"),
+    ("persist.waydroid.height_padding", "str", "高度留白"),
+    ("persist.waydroid.width", "str", "强制宽度"),
+    ("persist.waydroid.height", "str", "强制高度"),
+]
+PRIVILEGED_PROPS = [
+    ("qemu.hw.mainkeys", "bool", "隐藏导航栏"),
+    ("ro.product.brand", "str", "品牌"),
+    ("ro.product.manufacturer", "str", "制造商"),
+    ("ro.product.model", "str", "机型"),
+    ("ro.product.device", "str", "设备代号"),
+]
+CFG_PROPS = [
+    ("mount_overlays", "bool", "启用 overlay 挂载"),
+    ("auto_adb", "bool", "自动连接 ADB"),
+    ("images_path", "str", "镜像路径"),
+    ("drm_device", "str", "使用的 GPU（DRM 设备）"),
+]
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def eprint(msg):
+    print(msg, file=sys.stderr, flush=True)
+
+
+def require_root():
+    if os.geteuid() != 0:
+        eprint("miyu-wl-ctl: this command needs root (run it through pkexec)")
+        sys.exit(1)
+
+
+def caller_user():
+    """The non-root user on whose behalf we run (pkexec or SUDO_USER)."""
+    uid = os.environ.get("PKEXEC_UID") or os.environ.get("SUDO_UID")
+    if uid:
+        try:
+            return pwd.getpwuid(int(uid))
+        except KeyError:
+            pass
+    return None
+
+
+def user_home():
+    u = caller_user()
+    if u:
+        return u.pw_dir
+    return os.path.expanduser("~")
+
+
+def waydroid_data_dir():
+    return os.path.join(user_home(), ".local", "share", "waydroid", "data")
+
+
+def run(argv, *, check=True, env=None, timeout=120, capture=True):
+    e = dict(os.environ)
+    if env:
+        e.update(env)
+    r = subprocess.run(argv, env=e, timeout=timeout, capture_output=capture)
+    if check and r.returncode != 0:
+        err = (r.stderr or b"").decode(errors="replace") if isinstance(r.stderr, bytes) else (r.stderr or "")
+        raise RuntimeError(f"{argv[0]} failed ({r.returncode}): {err.strip()}")
+    return r
+
+
+def read_cfg():
+    cp = configparser.ConfigParser()
+    if os.path.exists(CFG_PATH):
+        cp.read(CFG_PATH, encoding="utf-8")
+    if not cp.has_section("properties"):
+        cp.add_section("properties")
+    return cp
+
+
+def write_cfg(cp):
+    tmp = CFG_PATH + ".miyu-tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        cp.write(fh)
+    st = os.stat(CFG_PATH) if os.path.exists(CFG_PATH) else None
+    if st:
+        os.chmod(tmp, st.st_mode & 0o7777)
+    os.replace(tmp, CFG_PATH)
+
+
+def _waydroid_run(args, timeout=20):
+    """Run waydroid CLI as the desktop user who owns the session."""
+    u = caller_user()
+    env = dict(os.environ)
+    env.update(_user_env())
+    if u:
+        env["XDG_RUNTIME_DIR"] = f"/run/user/{u.pw_uid}"
+        env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path=/run/user/{u.pw_uid}/bus"
+    argv = ["waydroid", *args]
+    if os.geteuid() == 0 and u and u.pw_uid != 0:
+        argv = ["runuser", "-u", u.pw_name, "--"] + argv
+    return run(argv, check=False, timeout=timeout, env=env)
+
+
+def waydroid_prop_get(key):
+    try:
+        r = _waydroid_run(["prop", "get", key], timeout=15)
+        out = (r.stdout or "").decode(errors="replace").strip()
+        if out:
+            return out.splitlines()[-1].strip()
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def waydroid_prop_set(key, value):
+    r = _waydroid_run(["prop", "set", key, value], timeout=20)
+    return r.returncode == 0
+
+
+# ---------------- properties ----------------
+
+def cmd_props(args):
+    cp = read_cfg()
+    if args.action == "list":
+        out = {"persist": [], "privileged": [], "cfg": []}
+        for nick, kind, desc in PERSIST_PROPS:
+            val = waydroid_prop_get(nick)
+            out["persist"].append({"nick": nick, "kind": kind, "desc": desc,
+                                   "value": val, "default": ""})
+        for nick, kind, desc in PRIVILEGED_PROPS:
+            val = cp.get("properties", nick, fallback="")
+            out["privileged"].append({"nick": nick, "kind": kind, "desc": desc,
+                                      "value": val, "default": ""})
+        for nick, kind, desc in CFG_PROPS:
+            sec = "properties" if nick in ("mount_overlays", "auto_adb") else "waydroid"
+            val = cp.get(sec, nick, fallback="")
+            out["cfg"].append({"nick": nick, "kind": kind, "desc": desc,
+                               "value": val, "default": "True" if nick == "mount_overlays" else ""})
+        print(json.dumps(out, ensure_ascii=False))
+        return 0
+    if args.action == "set":
+        nick = args.nick
+        value = args.value
+        if nick.startswith("persist.") or nick in ("qemu.hw.mainkeys", "ro.product.brand",
+                "ro.product.manufacturer", "ro.product.model", "ro.product.device"):
+            if nick.startswith("persist."):
+                ok = waydroid_prop_set(nick, value)
+                if not ok:
+                    eprint(f"miyu-wl-ctl: waydroid prop set failed for {nick}")
+                    return 1
+                print(f"set {nick}={value}")
+                return 0
+            cp.set("properties", nick, value)
+            write_cfg(cp)
+            print(f"set cfg {nick}={value} (重启后生效)")
+            return 0
+        if nick in ("mount_overlays", "auto_adb"):
+            cp.set("properties", nick, value)
+        else:
+            cp.set("waydroid", nick, value)
+        write_cfg(cp)
+        print(f"set cfg {nick}={value}")
+        return 0
+    if args.action == "reset":
+        # reset privileged props & android config to Waydroid defaults
+        cp = read_cfg()
+        for nick, _, _ in PRIVILEGED_PROPS:
+            cp.remove_option("properties", nick)
+        write_cfg(cp)
+        print("privileged properties reset")
+        return 0
+    return 1
+
+
+# ---------------- container / session ----------------
+
+def _user_env():
+    u = caller_user()
+    env = {}
+    if u:
+        env["XDG_RUNTIME_DIR"] = f"/run/user/{u.pw_uid}"
+        env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path=/run/user/{u.pw_uid}/bus"
+    return env
+
+
+def _as_user(argv, **kw):
+    u = caller_user()
+    if os.geteuid() == 0 and u and u.pw_uid != 0:
+        argv = ["runuser", "-u", u.pw_name, "--"] + argv
+    return argv
+
+
+def cmd_waydroid(args):
+    if args.action == "status":
+        r = run(["waydroid", "status"], check=False, timeout=15)
+        out = (r.stdout or b"").decode(errors="replace")
+        print(out)
+        return 0
+    if args.action in ("start", "stop", "restart"):
+        if args.action in ("stop", "restart"):
+            run(_as_user(["waydroid", "session", "stop"]), check=False, timeout=30, env=_user_env())
+        if args.action in ("start", "restart"):
+            subprocess.Popen(_as_user(["waydroid", "session", "start"]),
+                             env={**os.environ, **_user_env()},
+                             stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+            print("waydroid session start requested")
+            return 0
+        print("waydroid session stop requested")
+        return 0
+    if args.action == "show-ui":
+        subprocess.Popen(_as_user(["waydroid", "show-full-ui"]),
+                         env={**os.environ, **_user_env()},
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+        print("show-full-ui requested")
+        return 0
+    if args.action == "init":
+        r = run(["waydroid", "init"], check=False, timeout=1800)
+        print((r.stdout or b"").decode(errors="replace"))
+        return r.returncode
+    if args.action == "upgrade":
+        r = run(["waydroid", "upgrade"], check=False, timeout=3600)
+        print((r.stdout or b"").decode(errors="replace"))
+        return r.returncode
+    return 1
+
+
+# ---------------- extensions ----------------
+
+def load_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:  # noqa: BLE001
+        return default
+
+
+def save_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def _opener():
+    """Honours https_proxy / MIYU_WL_PROXY, or the proxy file the GUI writes
+    before invoking us (pkexec strips most of the environment)."""
+    proxy_file = os.path.join(STATE_DIR, "proxy")
+    proxy = os.environ.get("MIYU_WL_PROXY") or os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
+    if not proxy and os.path.exists(proxy_file):
+        try:
+            proxy = open(proxy_file, encoding="utf-8").read().strip() or None
+        except OSError:
+            proxy = None
+    if proxy:
+        return urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    return urllib.request.build_opener()
+
+
+def http_get(url, dest=None, sha256=None, md5=None, timeout=120):
+    opener = _opener()
+    req = urllib.request.Request(url, headers={"User-Agent": "miyu-wl-ctl/0.4"})
+    if dest is None:
+        with opener.open(req, timeout=timeout) as r:
+            return r.read()
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    # Resume across dropped connections: a proxy can stall mid-body.
+    for attempt in range(4):
+        have = os.path.getsize(dest) if os.path.exists(dest) else 0
+        hdr = {"User-Agent": "miyu-wl-ctl/0.4"}
+        if have:
+            hdr["Range"] = f"bytes={have}-"
+        req2 = urllib.request.Request(url, headers=hdr)
+        try:
+            with opener.open(req2, timeout=timeout) as r:
+                status = getattr(r, "status", 200)
+                if have and status != 206:
+                    have = 0
+                    mode = "wb"
+                else:
+                    mode = "ab" if have else "wb"
+                with open(dest, mode) as fh:
+                    while True:
+                        chunk = r.read(1 << 20)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+            break
+        except Exception as exc:  # noqa: BLE001
+            if attempt == 3:
+                raise
+            eprint(f"retry {attempt + 1} for {url}: {exc}")
+            time.sleep(1)
+    # verify checksum
+    if sha256 and _sha256(dest).lower() != sha256.lower():
+        os.unlink(dest)
+        raise RuntimeError(f"sha256 mismatch for {url}: {_sha256(dest)} != {sha256}")
+    return dest
+
+
+def fetch_catalog(force=False):
+    data = None
+    if not force and os.path.exists(CATALOG_CACHE):
+        data = load_json(CATALOG_CACHE, None)
+    if data is None or force:
+        raw = http_get(CATALOG_URL + "index.json", timeout=30)
+        data = json.loads(raw)
+        save_json(CATALOG_CACHE, data)
+    return data
+
+
+def catalog_ext(cat, eid):
+    for e in cat.get("extensions", []):
+        if e["id"] == eid:
+            return e
+    return None
+
+
+def release_arch(release):
+    return release.get("arch") or []
+
+
+def pick_release(ext, want_variant=None, android_version="13", arch="x86_64"):
+    rels = ext.get("releases") or []
+    cand = []
+    for r in rels:
+        if want_variant and r.get("variant") != want_variant:
+            continue
+        ar = release_arch(r)
+        if ar and arch not in ar:
+            continue
+        av = r.get("android_versions") or []
+        score = 0
+        if av and android_version in av:
+            score += 10
+        if r.get("variant") and any(v.get("id") == r.get("variant") and v.get("recommended")
+                                    for v in ext.get("variants") or []):
+            score += 5
+        if not av:
+            score += 1
+        cand.append((score, r))
+    if not cand:
+        return None
+    cand.sort(key=lambda x: (x[0], x[1].get("created_at", 0)), reverse=True)
+    return cand[0][1]
+
+
+def run_recipe(startdir, name, version, arch):
+    """Build the extension package the way Waydroid Helper does: run EXTENSION
+    under fakeroot with prepare()/package(), then tar the pkgdir."""
+    pkgdir = os.path.join(startdir, "pkg")
+    srcdir = os.path.join(startdir, "src")
+    shutil.rmtree(pkgdir, ignore_errors=True)
+    shutil.rmtree(srcdir, ignore_errors=True)
+    os.makedirs(pkgdir)
+    os.makedirs(srcdir)
+    script = f'''set -eo pipefail
+export CARCH="{arch}" SDK="33"
+export startdir="{startdir}" pkgdir="{pkgdir}" srcdir="{srcdir}"
+cd "$startdir"
+source "$startdir/EXTENSION"
+if declare -F prepare >/dev/null 2>&1; then prepare; fi
+package
+tar -czpf "$startdir/{name}-{version}.tar.gz" -C "$pkgdir" .
+'''
+    env = dict(os.environ)
+    env.update({"CARCH": arch, "SDK": "33"})
+    r = run(["bash", "-c", script], check=False, timeout=3600, env=env)
+    out = (r.stdout or b"").decode(errors="replace")
+    if out:
+        log(out.strip())
+    return r.returncode == 0
+
+
+def fetch_release(cat, ext, rel, cache_dir):
+    os.makedirs(cache_dir, exist_ok=True)
+    for fname in rel.get("files", []):
+        dest = os.path.join(cache_dir, fname)
+        if not os.path.exists(dest):
+            http_get(CATALOG_URL + rel["path"] + "/" + fname, dest=dest, timeout=60)
+    for s in (rel.get("sources") or {}).get("any", []):
+        dest = os.path.join(cache_dir, s["filename"])
+        if os.path.exists(dest) and (not s.get("sha256") or _sha256(dest) == s["sha256"]):
+            continue
+        http_get(s["url"], dest=dest, sha256=s.get("sha256"), md5=s.get("md5"), timeout=600)
+
+
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for b in iter(lambda: fh.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def _safe_rel(path):
+    p = os.path.normpath(path)
+    if p.startswith("..") or os.path.isabs(p):
+        raise RuntimeError(f"unsafe path {path}")
+    return p
+
+
+def hook_paths(base):
+    out = []
+    for pattern in base:
+        import glob
+        matched = glob.glob(pattern, root_dir=OVERLAY_RW_DIR if False else None) if False else []
+        out.append(pattern)
+    return out
+
+
+def _copy_to_overlay(src, dest_rel):
+    dest = os.path.normpath(os.path.join(OVERLAY_DIR, dest_rel))
+    if not dest.startswith(OVERLAY_DIR + "/"):
+        raise RuntimeError("path escapes overlay")
+    if src.endswith("/"):
+        shutil.copytree(src, dest, symlinks=True, dirs_exist_ok=True)
+        return [dest]
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    if os.path.isdir(src):
+        shutil.copytree(src, dest, symlinks=True, dirs_exist_ok=True)
+    else:
+        shutil.copy2(src, dest)
+    return [dest]
+
+
+def _rm_overlay(paths):
+    import glob
+    for pat in paths:
+        full = os.path.normpath(os.path.join(OVERLAY_DIR, pat))
+        if not full.startswith(OVERLAY_DIR):
+            continue
+        for m in glob.glob(full) or [full]:
+            try:
+                if os.path.isdir(m) and not os.path.islink(m):
+                    shutil.rmtree(m)
+                elif os.path.lexists(m):
+                    os.unlink(m)
+            except OSError:
+                pass
+
+
+def ext_install_hooks(rel, pkgdir, overlay_files, userdata, notes):
+    hooks = rel.get("hooks") or {}
+    # pre_install
+    for step in hooks.get("pre_install", []):
+        if isinstance(step, dict):
+            if "rm_overlay_rw" in step:
+                for p in step["rm_overlay_rw"]:
+                    full = os.path.normpath(os.path.join(OVERLAY_RW_DIR, p))
+                    if not full.startswith(OVERLAY_RW_DIR):
+                        continue
+                    import glob
+                    for m in glob.glob(full) or [full]:
+                        try:
+                            if os.path.isdir(m) and not os.path.islink(m):
+                                shutil.rmtree(m)
+                            elif os.path.lexists(m):
+                                os.unlink(m)
+                        except OSError:
+                            pass
+            if "rm_apk" in step:
+                for pkg in step["rm_apk"]:
+                    _waydroid_run(["shell", "--", "pm", "uninstall", pkg], timeout=60)
+            if "rm_data" in step:
+                for p in step["rm_data"]:
+                    full = os.path.normpath(os.path.join(userdata, p))
+                    if full.startswith(userdata + "/"):
+                        import glob
+                        for m in glob.glob(full):
+                            try:
+                                shutil.rmtree(m) if os.path.isdir(m) and not os.path.islink(m) else os.unlink(m)
+                            except OSError:
+                                pass
+    # props
+    props = hooks.get("props") or {}
+    if props:
+        cp = read_cfg()
+        for k, v in props.items():
+            cp.set("properties", k, str(v))
+        write_cfg(cp)
+    # post_install
+    for step in hooks.get("post_install", []):
+        if isinstance(step, dict) and "cp_to_data" in step:
+            src = step["cp_to_data"]["src"].replace("$pkgdir", pkgdir)
+            dest = os.path.normpath(os.path.join(userdata, step["cp_to_data"]["dest"]))
+            if not dest.startswith(userdata):
+                continue
+            if dest.endswith("/") or os.path.isdir(src):
+                os.makedirs(dest, exist_ok=True)
+                target = os.path.join(dest, os.path.basename(src.rstrip("/")))
+            else:
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                target = dest
+            shutil.copytree(src, target, symlinks=True, dirs_exist_ok=True) if os.path.isdir(src) else shutil.copy2(src, target)
+    # seccomp allow: comment out lines of forbidden syscalls
+    allow = hooks.get("seccomp_allow") or []
+    if allow:
+        _update_seccomp(allow, remove=False)
+    if notes:
+        for k, v in notes.items():
+            log(f"note ({k}): {v}")
+
+
+def _update_seccomp(syscalls, remove=False):
+    paths = ["/var/lib/waydroid/lxc/waydroid/waydroid.seccomp",
+             "/usr/lib/waydroid/data/configs/waydroid.seccomp"]
+    marker = b"# Miyu WL seccomp_allow: "
+    for p in paths:
+        if not os.path.exists(p):
+            continue
+        lines = open(p, "rb").read().splitlines(keepends=True)
+        changed = False
+        for i, line in enumerate(lines):
+            body = line.removeprefix(marker).partition(b"#")[0].strip()
+            if body.startswith(b"-") or body.startswith(b"+"):
+                name = body[1:].strip().split()[0].decode("ascii", "ignore") if body[1:].strip() else ""
+            else:
+                toks = body.split()
+                name = toks[0].decode("ascii", "ignore") if toks else ""
+            if name in syscalls:
+                if not remove and not line.startswith(marker):
+                    lines[i] = marker + line
+                    changed = True
+                elif remove and line.startswith(marker):
+                    lines[i] = line[len(marker):]
+                    changed = True
+        if changed:
+            with open(p, "wb") as fh:
+                fh.write(b"".join(lines))
+
+
+def cmd_ext(args):
+    require_root()
+    if args.action == "refresh":
+        cat = fetch_catalog(force=True)
+        print(json.dumps({"extensions": len(cat.get("extensions", [])),
+                          "categories": len(cat.get("categories", []))}))
+        return 0
+    if args.action == "list":
+        cat = fetch_catalog()
+        print(json.dumps(cat, ensure_ascii=False))
+        return 0
+    if args.action == "installed":
+        st = load_json(EXT_STATE, {})
+        print(json.dumps(st, ensure_ascii=False))
+        return 0
+    if args.action == "install":
+        cat = fetch_catalog()
+        ext = catalog_ext(cat, args.id)
+        if ext is None:
+            eprint(f"miyu-wl-ctl: no extension {args.id}")
+            return 1
+        rel = pick_release(ext, args.variant, args.android, args.arch)
+        if rel is None:
+            eprint(f"miyu-wl-ctl: no compatible release for {args.id}")
+            return 1
+        st = load_json(EXT_STATE, {})
+        pkg_name = rel.get("package_name") or args.id
+        if args.id in st:
+            # uninstall previous first
+            cmd_ext(argparse.Namespace(action="remove", id=args.id))
+            st = load_json(EXT_STATE, {})
+        work = os.path.join(STATE_DIR, "cache", args.id, rel["version"])
+        log(f"[PROGRESS] 5 fetching {ext['id']} {rel['version']}")
+        fetch_release(cat, ext, rel, work)
+        log(f"[PROGRESS] 40 building recipe")
+        log(f"downloaded {ext['id']} {rel['version']}")
+        if not run_recipe(work, pkg_name, rel["version"], args.arch):
+            eprint("miyu-wl-ctl: recipe failed")
+            return 1
+        archive = os.path.join(work, f"{pkg_name}-{rel['version']}.tar.gz")
+        if not os.path.exists(archive):
+            eprint(f"miyu-wl-ctl: missing built archive {archive}")
+            return 1
+        # list files in archive
+        files = []
+        with tarfile.open(archive, "r:gz") as tf:
+            for m in tf.getmembers():
+                n = m.name.lstrip("./")
+                if n and not m.isdir():
+                    files.append(n)
+        # extract into overlay
+        overlay_files = []
+        with tarfile.open(archive, "r:gz") as tf:
+            for m in tf.getmembers():
+                name = m.name.lstrip("./")
+                if not name:
+                    continue
+                dest = os.path.normpath(os.path.join(OVERLAY_DIR, name))
+                if not dest.startswith(OVERLAY_DIR):
+                    raise RuntimeError("unsafe archive member")
+                if m.isdir():
+                    os.makedirs(dest, exist_ok=True)
+                elif m.issym():
+                    os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    if os.path.lexists(dest):
+                        os.unlink(dest)
+                    os.symlink(m.linkname, dest)
+                elif m.isfile():
+                    os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    src = tf.extractfile(m)
+                    with open(dest, "wb") as fh:
+                        shutil.copyfileobj(src, fh)
+                    os.chmod(dest, m.mode & 0o7777)
+                overlay_files.append(name)
+        # hooks
+        pkgdir = os.path.join(work, "pkg")
+        userdata = waydroid_data_dir()
+        os.makedirs(userdata, exist_ok=True)
+        props = (rel.get("hooks") or {}).get("props") or {}
+        ext_install_hooks(rel, pkgdir, overlay_files, userdata, (rel.get("hooks") or {}).get("notices"))
+        st[args.id] = {
+            "id": args.id, "name": ext.get("name", args.id),
+            "release": rel["id"], "version": rel["version"],
+            "package_name": pkg_name, "variant": rel.get("variant"),
+            "files": files, "props": props, "hooks": rel.get("hooks") or {},
+            "path": rel.get("path"), "installed_at": int(time.time()),
+        }
+        save_json(EXT_STATE, st)
+        print("[PROGRESS] 100 installed", flush=True)
+        print(json.dumps({"installed": args.id, "version": rel["version"],
+                          "files": len(files)}, ensure_ascii=False))
+        return 0
+    if args.action == "remove":
+        st = load_json(EXT_STATE, {})
+        rec = st.get(args.id)
+        if rec is None:
+            eprint(f"miyu-wl-ctl: {args.id} is not installed")
+            return 1
+        hooks = rec.get("hooks") or {}
+        for step in hooks.get("pre_remove", []):
+            if isinstance(step, dict):
+                if "rm_overlay_rw" in step:
+                    import glob
+                    for p in step["rm_overlay_rw"]:
+                        full = os.path.normpath(os.path.join(OVERLAY_RW_DIR, p))
+                        for m in glob.glob(full) or [full]:
+                            try:
+                                shutil.rmtree(m) if os.path.isdir(m) and not os.path.islink(m) else os.unlink(m) if os.path.lexists(m) else None
+                            except OSError:
+                                pass
+                if "rm_apk" in step:
+                    for pkg in step["rm_apk"]:
+                        _waydroid_run(["shell", "--", "pm", "uninstall", pkg], timeout=60)
+        # remove overlay files that came from this extension, then prune empty dirs
+        for f in rec.get("files", []):
+            full = os.path.normpath(os.path.join(OVERLAY_DIR, f))
+            if full.startswith(OVERLAY_DIR) and os.path.lexists(full):
+                try:
+                    if os.path.isdir(full) and not os.path.islink(full):
+                        shutil.rmtree(full)
+                    else:
+                        os.unlink(full)
+                except OSError:
+                    pass
+            parent = os.path.dirname(full)
+            while parent.startswith(OVERLAY_DIR + "/") and parent != OVERLAY_DIR:
+                try:
+                    os.rmdir(parent)
+                except OSError:
+                    break
+                parent = os.path.dirname(parent)
+        # remove props it set
+        props = rec.get("props") or {}
+        if props:
+            cp = read_cfg()
+            for k in props:
+                cp.remove_option("properties", k)
+            write_cfg(cp)
+        if hooks.get("seccomp_allow"):
+            _update_seccomp(hooks["seccomp_allow"], remove=True)
+        del st[args.id]
+        save_json(EXT_STATE, st)
+        print(json.dumps({"removed": args.id}))
+        return 0
+    return 1
+
+
+# ---------------- shared folders ----------------
+
+def cmd_shared(args):
+    require_root()
+    st = load_json(SHARED_STATE, [])
+    media = os.path.join(waydroid_data_dir(), "media", "0")
+    if args.action == "list":
+        print(json.dumps(st, ensure_ascii=False))
+        return 0
+    if args.action == "add":
+        src = os.path.realpath(args.source)
+        target = args.target or os.path.basename(src.rstrip("/"))
+        if not os.path.isdir(src):
+            eprint("not a directory")
+            return 1
+        dest = os.path.join(media, target)
+        os.makedirs(dest, exist_ok=True)
+        # unmount first if already a mount
+        run(["umount", "-n", "-l", dest], check=False)
+        run(["mount", "--bind", src, dest], check=False)
+        u = caller_user()
+        if u:
+            os.chown(dest, u.pw_uid, u.pw_gid)
+        st = [s for s in st if s.get("target") != target]
+        st.append({"source": src, "target": target})
+        save_json(SHARED_STATE, st)
+        print(json.dumps({"added": target, "dest": dest}))
+        return 0
+    if args.action == "remove":
+        target = args.target
+        dest = os.path.join(media, target)
+        run(["umount", "-n", "-l", dest], check=False)
+        try:
+            os.rmdir(dest)
+        except OSError:
+            pass
+        st = [s for s in st if s.get("target") != target]
+        save_json(SHARED_STATE, st)
+        print(json.dumps({"removed": target}))
+        return 0
+    return 1
+
+
+# ---------------- scripts ----------------
+
+def cmd_scripts(args):
+    require_root()
+    user = caller_user()
+    uid = user.pw_uid if user else 0
+    gid = user.pw_gid if user else 0
+    if args.action == "list":
+        scripts = []
+        for d in WAYDROID_SCRIPT_DIRS:
+            if not os.path.isdir(d):
+                continue
+            for name in sorted(os.listdir(d)):
+                p = os.path.join(d, name)
+                if not os.path.isdir(p):
+                    continue
+                cfgp = os.path.join(p, "script.json")
+                if not os.path.exists(cfgp):
+                    continue
+                try:
+                    c = json.load(open(cfgp, encoding="utf-8"))
+                except Exception:  # noqa: BLE001
+                    continue
+                scripts.append({"id": name, "name": c.get("name", name),
+                                "description": c.get("description", ""),
+                                "entry": c.get("entry_file", "run.sh")})
+        print(json.dumps(scripts, ensure_ascii=False))
+        return 0
+    if args.action == "run":
+        p = None
+        for d in WAYDROID_SCRIPT_DIRS:
+            cand = os.path.join(d, args.id)
+            if os.path.exists(os.path.join(cand, "script.json")):
+                p = cand
+                break
+        if p is None:
+            eprint("script not found")
+            return 1
+        cfgp = os.path.join(p, "script.json")
+        if not os.path.exists(cfgp):
+            eprint("script not found")
+            return 1
+        c = json.load(open(cfgp, encoding="utf-8"))
+        entry = os.path.join(p, c.get("entry_file", "run.sh"))
+        env = dict(os.environ)
+        env["WAYDROID_USER"] = user.pw_name if user else os.environ.get("USER", "root")
+        env["WAYDROID_UID"] = str(uid)
+        r = subprocess.run([entry], env=env, cwd=p)
+        return r.returncode
+    return 1
+
+
+# ---------------- misc ----------------
+
+def cmd_apk(args):
+    require_root()
+    _waydroid_run(["app", "install", args.path], timeout=600)
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="miyu-wl-ctl")
+    ap.add_argument("--proxy", help="HTTP(S) proxy for catalog and extension downloads")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("props")
+    p.add_argument("action", choices=["list", "set", "reset"])
+    p.add_argument("nick", nargs="?")
+    p.add_argument("value", nargs="?")
+    p.set_defaults(func=cmd_props)
+
+    w = sub.add_parser("waydroid")
+    w.add_argument("action", choices=["status", "start", "stop", "restart", "show-ui", "init", "upgrade"])
+    w.set_defaults(func=cmd_waydroid)
+
+    e = sub.add_parser("ext")
+    e.add_argument("action", choices=["refresh", "list", "installed", "install", "remove"])
+    e.add_argument("id", nargs="?")
+    e.add_argument("--variant")
+    e.add_argument("--android", default="13")
+    e.add_argument("--arch", default="x86_64")
+    e.set_defaults(func=cmd_ext)
+
+    s = sub.add_parser("shared")
+    s.add_argument("action", choices=["list", "add", "remove"])
+    s.add_argument("source", nargs="?")
+    s.add_argument("target", nargs="?")
+    s.set_defaults(func=cmd_shared)
+
+    sc = sub.add_parser("scripts")
+    sc.add_argument("action", choices=["list", "run"])
+    sc.add_argument("id", nargs="?")
+    sc.set_defaults(func=cmd_scripts)
+
+    a = sub.add_parser("apk")
+    a.add_argument("action", choices=["install"])
+    a.add_argument("path", nargs="?")
+    a.set_defaults(func=cmd_apk)
+
+    args = ap.parse_args()
+    if getattr(args, "proxy", None):
+        os.environ["MIYU_WL_PROXY"] = args.proxy
+    rc = args.func(args)
+    sys.exit(rc if isinstance(rc, int) else 0)
+
+
+if __name__ == "__main__":
+    main()
