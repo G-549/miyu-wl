@@ -216,9 +216,24 @@ protocol accepts `hud on|off|toggle`, `scheme NAME`, `reload`, `import PATH`,
 apps, install APKs, pick resolution presets, import keymaps, switch schemes,
 toggle the HUD and read logs.
 
+## Console and Waydroid management (0.4.0)
+
+`miyu-wl-ui` is now a seven-page Waydroid console: **Device & apps** (Waydroid
+session start/stop, init, upgrade, restart, install APK, launch apps,
+resolution), **Keymaps** (schemes, MuMu import, HUD, visual editor),
+**Properties** (persist, privileged and waydroid.cfg keys), **Extensions**
+(install/remove from the Waydroid Helper catalog: arm translation, GApps, root,
+launchers, DRM, ...), **Shared folders**, **Scripts** and **Log**. Privileged
+operations go through `miyu-wl-ctl` (installed to `/usr/local/bin`, polkit
+action `org.miyuwl.ctl`, `pkexec`).
+
+See [docs/console.md](docs/console.md) for the full walkthrough and the
+verification log (2026-12-21: properties, smartdock/hidestatusbar install and
+uninstall, shared folder mount, script listing, QML offscreen load).
+
 ## Status
 
-Beta, version 0.3.0. Unit and import tests, the headless compositor smoke test
+Beta, version 0.4.0. Unit and import tests, the headless compositor smoke test
 and a live Waydroid session (1280x720, MuMu 牛杰 scheme, HUD visible over the
 game) have been exercised. End-to-end game input via the HUD-imported MuMu
 keys has not been verified yet.

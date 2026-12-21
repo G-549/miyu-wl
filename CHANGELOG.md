@@ -4,6 +4,37 @@ All notable changes to miyu-wl are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions use
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-21
+
+### Added
+- `host/miyu-wl-ctl`: privileged host helper (pkexec + polkit action
+  `org.miyuwl.ctl`, policy installed to `polkit-1/actions`). Commands:
+  `props list|set|reset`, `waydroid status|start|stop|restart|show-ui|init|upgrade`,
+  `ext refresh|list|installed|install|remove`, `shared list|add|remove`,
+  `scripts list|run`, `apk install`.
+- Extension catalog support for all 18 entries of
+  `waydroid-helper/extension-catalog` (houdini, ndk_translation, teto, gapps,
+  microg, magisk, kitsune, smartdock, widevine, ...): release selection by
+  Android version/arch, checksummed download with resume, `fakeroot` recipe
+  build, overlay extraction, hook execution (rm_apk, rm_overlay_rw, rm_data,
+  cp_to_data, props, seccomp_allow), install records and clean uninstall.
+- Waydroid property model: 11 persist properties via `waydroid prop set`,
+  5 privileged properties written to `waydroid.cfg [properties]`, and the
+  `[waydroid]` config keys (`mount_overlays`, `auto_adb`, `images_path`,
+  `drm_device`).
+- Shared folders via bind mount / bindfs (uid 1023) into
+  `~/.local/share/waydroid/data/media/0/<name>`.
+- Script plugin system: `data/scripts/*/script.json` + `run.sh`, three bundled
+  scripts (fix Android permissions, save logs, toggle app icons).
+- Console UI rewritten as a seven-page window: Device & apps, Keymaps,
+  Properties, Extensions, Shared folders, Scripts, Log.
+- `docs/console.md` user guide; `data/miyu-wl-ctl.desktop`.
+
+### Changed
+- `gui/backend.py` talks to the helper through pkexec and passes the proxy via
+  `--proxy` (pkexec strips the environment).
+- README updated for install, GUI, and helper usage.
+
 ## [0.3.0] - 2026-12-21
 
 ### Added
