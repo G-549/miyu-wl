@@ -5,13 +5,13 @@ import sys
 from pathlib import Path
 
 here = Path(__file__).resolve().parent
-if not (here / "Main.qml").exists():
+if not (here / "widgets_app.py").exists():
     for prefix in ("/usr", "/usr/local"):
         cand = Path(f"{prefix}/share/miyu-wl/gui")
-        if (cand / "Main.qml").exists():
+        if (cand / "widgets_app.py").exists():
             here = cand
             break
 sys.path.insert(0, str(here))
-import backend  # noqa: E402
+import widgets_app  # noqa: E402
 
-sys.exit(backend.main())
+sys.exit(widgets_app.main())
