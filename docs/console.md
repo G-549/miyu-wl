@@ -1,4 +1,4 @@
-# Miyu WL 控制台（0.4.0）
+# Miyu WL 控制台（0.5.0）
 
 `miyu-wl-ui` 是一个多页的 Waydroid 管理器，把 Waydroid Helper 的功能和
 miyu-wl 的猫鼠键位能力放在同一个窗口：左边导航切页，顶栏是合成器与
