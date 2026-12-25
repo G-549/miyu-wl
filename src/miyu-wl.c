@@ -31,6 +31,7 @@
 #include <wlr/types/wlr_touch.h>
 #include <wlr/types/wlr_xcursor_manager.h>
 #include <wlr/types/wlr_xdg_shell.h>
+#include <wlr/types/wlr_viewporter.h>
 #include <wlr/util/log.h>
 #include <linux/input-event-codes.h>
 #include <xkbcommon/xkbcommon.h>
@@ -90,11 +91,14 @@ struct tinywl_server {
 	struct wl_event_source *ctl_src;
 	struct wl_client *ctl_client;
 	bool hud_visible;
+	bool tiling;
 	bool editor_mode;
 	struct km_item items[64];
 	int nitems;
 	int snap_width;
 	int snap_height;
+	uint64_t next_toplevel_serial;
+	struct tinywl_toplevel *focused_toplevel;
 	struct wl_event_source *snap_timer;
 	/* Scale actually applied to the toplevels, only used for logging */
 	double applied_scale;
@@ -155,6 +159,11 @@ struct tinywl_toplevel {
 	struct wlr_xdg_toplevel *xdg_toplevel;
 	struct wlr_scene_tree *scene_tree;
 	int last_surface_width, last_surface_height;
+	double tile_scale;
+	int tile_x, tile_y;
+	int tile_bx, tile_by, tile_bw, tile_bh;
+	bool tiled;
+	uint64_t serial;
 	struct wl_listener map;
 	struct wl_listener unmap;
 	struct wl_listener commit;
@@ -190,6 +199,7 @@ static void focus_toplevel(struct tinywl_toplevel *toplevel) {
 	}
 	struct tinywl_server *server = toplevel->server;
 	struct wlr_seat *seat = server->seat;
+	server->focused_toplevel = toplevel;
 	struct wlr_surface *prev_surface = seat->keyboard_state.focused_surface;
 	struct wlr_surface *surface = toplevel->xdg_toplevel->base->surface;
 	if (prev_surface == surface) {
@@ -707,9 +717,101 @@ static void scale_surface_tree(struct wlr_scene_node *node,
 	}
 }
 
+
+/* Union of the subsurfaces (layers) of a toplevel, in root surface
+ * coordinates. Waydroid's multi-window mode gives every window its own root
+ * surface whose subsurfaces cover only that app's display area. */
+struct bbox_acc { struct wlr_box box; bool any; struct wlr_surface *skip; };
+
+static void bbox_iter(struct wlr_surface *surface, int x, int y, void *data) {
+	struct bbox_acc *acc = data;
+	if (surface == acc->skip) return;
+	int w = surface->current.width, h = surface->current.height;
+	if (w <= 0 || h <= 0) return;
+	struct wlr_box b = { .x = x, .y = y, .width = w, .height = h };
+	if (!acc->any) {
+		acc->box = b;
+		acc->any = true;
+		return;
+	}
+	int x1 = acc->box.x < b.x ? acc->box.x : b.x;
+	int y1 = acc->box.y < b.y ? acc->box.y : b.y;
+	int x2 = acc->box.x + acc->box.width > b.x + b.width
+		? acc->box.x + acc->box.width : b.x + b.width;
+	int y2 = acc->box.y + acc->box.height > b.y + b.height
+		? acc->box.y + acc->box.height : b.y + b.height;
+	acc->box = (struct wlr_box){ .x = x1, .y = y1, .width = x2 - x1, .height = y2 - y1 };
+}
+
+static void toplevel_content_box(struct tinywl_toplevel *toplevel, struct wlr_box *out) {
+	struct wlr_xdg_surface *xdg_surface = toplevel->xdg_toplevel->base;
+	struct wlr_surface *root = xdg_surface->surface;
+	struct bbox_acc acc = {0};
+	acc.skip = root;
+	wlr_surface_for_each_surface(root, bbox_iter, &acc);
+	if (!acc.any) {
+		acc.box = (struct wlr_box){ .x = 0, .y = 0,
+			.width = root->current.width, .height = root->current.height };
+	}
+	*out = acc.box;
+}
+
+static void toplevel_arrange_tiled(struct tinywl_toplevel *toplevel,
+		int cell_x, int cell_y, int cell_w, int cell_h) {
+	struct wlr_box content;
+	struct content_scale scale = {1.0, 1.0};
+	toplevel_content_box(toplevel, &content);
+	if (content.width <= 0 || content.height <= 0 || cell_w <= 0 || cell_h <= 0) {
+		wlr_scene_node_set_enabled(&toplevel->scene_tree->node, false);
+		toplevel->tiled = false;
+		return;
+	}
+	double sx = (double)cell_w / (double)content.width;
+	double sy = (double)cell_h / (double)content.height;
+	double s = sx < sy ? sx : sy;
+	if (s <= 0) s = 1.0;
+	scale.x = s;
+	scale.y = s;
+	toplevel->tile_scale = s;
+	toplevel->tile_bx = content.x;
+	toplevel->tile_by = content.y;
+	toplevel->tile_bw = content.width;
+	toplevel->tile_bh = content.height;
+	toplevel->tile_x = cell_x;
+	toplevel->tile_y = cell_y;
+	toplevel->tiled = true;
+
+	int cw = (int)lround(content.width * s);
+	int ch = (int)lround(content.height * s);
+	int ox = cell_x + (cell_w - cw) / 2;
+	int oy = cell_y + (cell_h - ch) / 2;
+	/* Put the content box's top-left at (ox, oy): the toplevel node sits at
+	 * the cell origin and its surface tree is offset by the box origin inside
+	 * the root surface. Waydroid's multi-window windows are transparent
+	 * outside their task layers, so no crop is needed. */
+	wlr_scene_node_set_enabled(&toplevel->scene_tree->node, true);
+	wlr_scene_node_set_position(&toplevel->scene_tree->node, ox, oy);
+	int offx = -(int)lround(content.x * s);
+	int offy = -(int)lround(content.y * s);
+
+	struct wlr_scene_node *child;
+	wl_list_for_each(child, &toplevel->scene_tree->children, link) {
+		struct wlr_surface *child_surface = scene_tree_surface(child);
+		if (child_surface == NULL) continue;
+		wlr_scene_node_set_position(child, offx, offy);
+		scale_surface_tree(child, child_surface, scale);
+	}
+	toplevel->tile_x = ox;
+	toplevel->tile_y = oy;
+}
 /* Apply the fixed-resolution layout to one toplevel. */
 static void toplevel_arrange(struct tinywl_toplevel *toplevel, struct content_scale scale,
 		int output_width, int output_height) {
+	if (toplevel->server->tiling) {
+		/* placed by server_arrange_toplevels_tiled */
+		return;
+	}
+	toplevel->tiled = false;
 	struct wlr_xdg_surface *xdg_surface = toplevel->xdg_toplevel->base;
 	struct wlr_surface *surface = xdg_surface->surface;
 
@@ -785,6 +887,41 @@ static void server_arrange_toplevels(struct tinywl_server *server) {
 
 	struct content_scale scale = server_content_scale(server);
 
+	if (server->tiling) {
+		/* Stable order: creation serial, not focus order (focus moves the
+		 * node to the head of server->toplevels). */
+		struct tinywl_toplevel *list[32];
+		int count = 0;
+		struct tinywl_toplevel *toplevel;
+		wl_list_for_each(toplevel, &server->toplevels, link) {
+			if (count >= 32) break;
+			if (toplevel->xdg_toplevel->base->surface->mapped)
+				list[count++] = toplevel;
+		}
+		if (count == 0) return;
+		for (int i = 1; i < count; i++) {
+			struct tinywl_toplevel *key = list[i];
+			int j = i - 1;
+			while (j >= 0 && list[j]->serial > key->serial) {
+				list[j + 1] = list[j];
+				j--;
+			}
+			list[j + 1] = key;
+		}
+		int cols = (int)ceil(sqrt((double)count));
+		if (cols < 1) cols = 1;
+		int rows = (count + cols - 1) / cols;
+		if (rows < 1) rows = 1;
+		int cell_w = output_width / cols;
+		int cell_h = output_height / rows;
+		for (int idx = 0; idx < count; idx++) {
+			int r = idx / cols, c = idx % cols;
+			toplevel_arrange_tiled(list[idx], c * cell_w, r * cell_h,
+				cell_w, cell_h);
+		}
+		return;
+	}
+
 	struct tinywl_toplevel *toplevel;
 	wl_list_for_each(toplevel, &server->toplevels, link) {
 		toplevel_arrange(toplevel, scale, output_width, output_height);
@@ -810,6 +947,36 @@ static struct tinywl_toplevel *desktop_toplevel_at(
 		struct wlr_surface *candidate = xdg_surface->surface;
 		if (!candidate->mapped) {
 			continue;
+		}
+
+		if (toplevel->tiled && toplevel->tile_scale > 0) {
+			/* Tiled: the root surface spans the whole virtual display and
+			 * the scene subtree is scaled by tile_scale. Convert the global
+			 * point to root-surface coordinates and let the surface's own
+			 * input region decide whether this window is hit. */
+			struct wlr_scene_node *child;
+			int cx = 0, cy = 0;
+			bool have = false;
+			wl_list_for_each(child, &toplevel->scene_tree->children, link) {
+				if (scene_tree_surface(child) == candidate &&
+						wlr_scene_node_coords(child, &cx, &cy)) {
+					have = true;
+					break;
+				}
+			}
+			if (!have) continue;
+			double qx = (lx - cx) / toplevel->tile_scale;
+			double qy = (ly - cy) / toplevel->tile_scale;
+			if (qx < 0 || qy < 0 ||
+					qx >= candidate->current.width ||
+					qy >= candidate->current.height)
+				continue;
+			if (!wlr_surface_point_accepts_input(candidate, qx, qy))
+				continue;
+			*surface = candidate;
+			*sx = qx;
+			*sy = qy;
+			return toplevel;
 		}
 
 		int width = candidate->current.width;
@@ -860,26 +1027,41 @@ static struct tinywl_toplevel *desktop_toplevel_at(
 
 static struct km_ops km_ops_for_server(struct tinywl_server *server);
 
+static double clamp01(double v) {
+	if (v < 0) return 0;
+	if (v > 1) return 1;
+	return v;
+}
+
+/* Translate a keymap point (fraction of the focused app's screen) into the
+ * root-surface coordinate the Android side expects (the display coordinate
+ * space of the task's window). Returns false when nothing is focused. */
+static bool km_point_to_surface(struct tinywl_server *server, double fx, double fy,
+		struct wlr_surface **surface, double *sx, double *sy) {
+	struct tinywl_toplevel *t = server->focused_toplevel;
+	if (t == NULL || t->xdg_toplevel == NULL) return false;
+	struct wlr_xdg_surface *xs = t->xdg_toplevel->base;
+	struct wlr_surface *root = xs->surface;
+	if (!root->mapped) return false;
+	(void)t;
+	/* vx/vy are fractions of the virtual screen (Android display space), and
+	 * the window's root surface is sized to that display, so the point is
+	 * simply fx * display width. */
+	*surface = root;
+	*sx = clamp01(fx) * root->current.width;
+	*sy = clamp01(fy) * root->current.height;
+	if (!wlr_surface_point_accepts_input(root, *sx, *sy)) return false;
+	return true;
+}
+
 static bool km_ops_touch_down(void *ctx, int slot, double vx, double vy, uint32_t time) {
 	struct tinywl_server *server = ctx;
-	struct tinywl_output *output = server_first_output(server);
-	if (output == NULL) return false;
-	/* virtual pixel -> output pixel (same uniform scale as toplevel_arrange) */
-	struct content_scale scale = server_content_scale(server);
-	double lx = vx * scale.x, ly = vy * scale.y;
-	double ox = output->wlr_output->width, oy = output->wlr_output->height;
-	if (server->cfg_width > 0 && server->cfg_height > 0) {
-		double cw = server->cfg_width * scale.x, ch = server->cfg_height * scale.y;
-		lx += (ox - cw) / 2.0;
-		ly += (oy - ch) / 2.0;
-	}
-	double sx, sy;
-	struct wlr_surface *surface = NULL;
-	struct tinywl_toplevel *toplevel =
-		desktop_toplevel_at(server, lx, ly, &surface, &sx, &sy);
-	if (surface == NULL) return false;
-	focus_toplevel(toplevel);
 	if (slot < 0 || slot >= 10) return false;
+	double fx = server->cfg_width > 0 ? vx / server->cfg_width : vx;
+	double fy = server->cfg_height > 0 ? vy / server->cfg_height : vy;
+	struct wlr_surface *surface = NULL;
+	double sx, sy;
+	if (!km_point_to_surface(server, fx, fy, &surface, &sx, &sy)) return false;
 	server->touches[slot].surface = surface;
 	server->touches[slot].sx = sx;
 	server->touches[slot].sy = sy;
@@ -892,20 +1074,12 @@ static bool km_ops_touch_down(void *ctx, int slot, double vx, double vy, uint32_
 static void km_ops_touch_move(void *ctx, int slot, double vx, double vy, uint32_t time) {
 	struct tinywl_server *server = ctx;
 	if (slot < 0 || slot >= 10 || !server->touches[slot].active) return;
-	struct tinywl_output *output = server_first_output(server);
-	if (output == NULL) return;
-	struct content_scale scale = server_content_scale(server);
-	double lx = vx * scale.x, ly = vy * scale.y;
-	double ox = output->wlr_output->width, oy = output->wlr_output->height;
-	if (server->cfg_width > 0 && server->cfg_height > 0) {
-		double cw = server->cfg_width * scale.x, ch = server->cfg_height * scale.y;
-		lx += (ox - cw) / 2.0;
-		ly += (oy - ch) / 2.0;
-	}
-	double sx, sy;
+	double fx = server->cfg_width > 0 ? vx / server->cfg_width : vx;
+	double fy = server->cfg_height > 0 ? vy / server->cfg_height : vy;
 	struct wlr_surface *surface = NULL;
-	desktop_toplevel_at(server, lx, ly, &surface, &sx, &sy);
-	if (surface == NULL || surface != server->touches[slot].surface) return;
+	double sx, sy;
+	if (!km_point_to_surface(server, fx, fy, &surface, &sx, &sy)) return;
+	if (surface != server->touches[slot].surface) return;
 	server->touches[slot].sx = sx;
 	server->touches[slot].sy = sy;
 	wlr_seat_touch_notify_motion(server->seat, time, slot, sx, sy);
@@ -982,6 +1156,12 @@ static int ctl_read_cb(int fd, uint32_t mask, void *data) {
 		} else if (strcmp(line, "hud off") == 0) {
 			server->hud_visible = false;
 			overlay_sync(server);
+		} else if (strcmp(line, "tiling on") == 0) {
+			server->tiling = true;
+			server_arrange_toplevels(server);
+		} else if (strcmp(line, "tiling off") == 0) {
+			server->tiling = false;
+			server_arrange_toplevels(server);
 		} else if (strcmp(line, "hud toggle") == 0) {
 			server->hud_visible = !server->hud_visible;
 			overlay_sync(server);
@@ -1570,6 +1750,7 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 
 	focus_toplevel(toplevel);
 	overlay_sync(toplevel->server);
+	server_arrange_toplevels(toplevel->server);
 	overlay_raise(toplevel->server->overlay);
 }
 
@@ -1583,6 +1764,7 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
 	}
 
 	wl_list_remove(&toplevel->link);
+	server_arrange_toplevels(toplevel->server);
 }
 
 static void xdg_toplevel_commit(struct wl_listener *listener, void *data) {
@@ -1728,6 +1910,7 @@ static void server_new_xdg_toplevel(struct wl_listener *listener, void *data) {
 	/* Allocate a tinywl_toplevel for this surface */
 	struct tinywl_toplevel *toplevel = calloc(1, sizeof(*toplevel));
 	toplevel->server = server;
+	toplevel->serial = ++server->next_toplevel_serial;
 	toplevel->xdg_toplevel = xdg_toplevel;
 	toplevel->scene_tree =
 		wlr_scene_xdg_surface_create(&toplevel->server->scene->tree, xdg_toplevel->base);
@@ -1820,6 +2003,7 @@ static void usage(FILE *f, const char *argv0) {
 		"      --socket NAME       Socket name (default: auto, wayland-N)\n"
 		"      --log-level LEVEL   quiet, error, info or debug (default info)\n"
 		"      --hud               Start with the key hint HUD visible\n"
+		"      --tiling            Tile every app window (Waydroid multi-window)\n"
 		"      --control-socket P  Unix socket for GUI control commands\n"
 		"      --import PATH       Import a MuMu keymap file or directory\n"
 		"      --list-schemes      List keymap app/scheme entries and exit\n"
@@ -1867,6 +2051,7 @@ int main(int argc, char *argv[]) {
 	const char *ctl_path = NULL;
 	const char *log_level = "info";
 	bool no_keys = false, check_keymaps = false, hud_start = false;
+	bool tiling_start = false;
 	const char *import_src = NULL;
 	bool list_schemes = false;
 
@@ -1884,6 +2069,7 @@ int main(int argc, char *argv[]) {
 		{ "list-schemes", no_argument, NULL, 1010 },
 		{ "no-keys", no_argument, NULL, 1003 },
 		{ "hud", no_argument, NULL, 1007 },
+		{ "tiling", no_argument, NULL, 1011 },
 		{ "check-keymaps", no_argument, NULL, 1004 },
 		{ "version", no_argument, NULL, 'V' },
 		{ "help", no_argument, NULL, 1005 },
@@ -1919,6 +2105,9 @@ int main(int argc, char *argv[]) {
 			break;
 		case 1007:
 			hud_start = true;
+			break;
+		case 1011:
+			tiling_start = true;
 			break;
 		case 1008:
 			ctl_path = optarg;
@@ -1992,6 +2181,7 @@ int main(int argc, char *argv[]) {
 
 	struct tinywl_server server = {0};
 	server.ctl_fd = -1;
+	server.tiling = tiling_start;
 	server.cfg_width = cfg_w;
 	server.cfg_height = cfg_h;
 	server.cfg_refresh = cfg_r;
@@ -2042,6 +2232,7 @@ int main(int argc, char *argv[]) {
 	 * see the handling of the request_set_selection event below.*/
 	wlr_compositor_create(server.wl_display, 5, server.renderer);
 	wlr_subcompositor_create(server.wl_display);
+	wlr_viewporter_create(server.wl_display);
 	wlr_data_device_manager_create(server.wl_display);
 	wlr_screencopy_manager_v1_create(server.wl_display);
 

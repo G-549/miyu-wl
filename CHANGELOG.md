@@ -4,6 +4,20 @@ All notable changes to miyu-wl are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions use
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- `--tiling` and control-socket commands `tiling on|off`: tile every mapped
+  Waydroid multi-window app in a grid inside miyu-wl. Each window is scaled to
+  fill its cell using its own content box (the union of its subsurface layers),
+  and the layout order is the window creation serial so focus changes do not
+  reshuffle tiles.
+- `wp_viewporter` global, required by Waydroid's multi-window hwcomposer.
+- Keymap touches now target the focused app window and use Android display
+  coordinates, independent of tiling.
+- Launcher: `平铺` toggle on the keymap page (passes `--tiling` on start and
+  `tiling on/off` over the control socket).
+
 ## [0.4.0] - 2026-12-21
 
 ### Added

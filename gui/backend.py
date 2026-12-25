@@ -42,6 +42,7 @@ class Backend(QObject):
         self._bindings = []
         self._schemes = []
         self._hud = False
+        self._tiling = False
         self._props = []
         self._ext_catalog = []
         self._ext_installed = {}
@@ -170,6 +171,8 @@ class Backend(QObject):
                 "--control-socket", str(self._ctl), "--log-level", "info"]
         if self._scheme:
             args += ["--scheme", self._scheme]
+        if self._tiling:
+            args += ["--tiling"]
         host_display = os.environ.get("WAYLAND_DISPLAY", "wayland-1")
         env = self._env(display=host_display)
         self._log.parent.mkdir(parents=True, exist_ok=True)
@@ -527,6 +530,16 @@ class Backend(QObject):
     def reloadKeymaps(self):
         self._ctl_send("reload")
         self.refreshBindings()
+
+    @Property(bool, notify=changed)
+    def tilingEnabled(self):
+        return self._tiling
+
+    @Slot()
+    def toggleTiling(self):
+        self._tiling = not self._tiling
+        self._ctl_send("tiling on" if self._tiling else "tiling off")
+        self.changed.emit()
 
     @Slot()
     def toggleHud(self):

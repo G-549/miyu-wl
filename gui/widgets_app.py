@@ -540,6 +540,8 @@ class MainWindow(QMainWindow):
         top.addWidget(_button("编辑器…", "document-edit", self.open_editor))
         self.hud_button = _button("显示提示 (F12)", "configure", self.backend.toggleHud)
         top.addWidget(self.hud_button)
+        self.tiling_button = _button("平铺：关", "view-grid", self.backend.toggleTiling)
+        top.addWidget(self.tiling_button)
         layout.addLayout(top)
 
         self.bindings_table = _table(["按键", "类型", "X (比例)", "Y (比例)"])
@@ -734,6 +736,7 @@ class MainWindow(QMainWindow):
             t.setItem(r, 2, QTableWidgetItem(f"{float(b.get('x', 0)):.2f}"))
             t.setItem(r, 3, QTableWidgetItem(f"{float(b.get('y', 0)):.2f}"))
         self.hud_button.setText("隐藏提示 (F12)" if self.backend.hudVisible else "显示提示 (F12)")
+        self.tiling_button.setText("平铺：开" if self.backend.tilingEnabled else "平铺：关")
 
     def _fill_props(self):
         rows = list(self.backend.props)

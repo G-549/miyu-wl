@@ -22,6 +22,9 @@ without touching Waydroid or its images.
 - **Touch input**. Real touchscreens pass through; the left mouse button acts as
   one finger (wl_touch id 0) while held. No virtual touch device is ever created
   on the host.
+- **Multi-window tiling** (`--tiling`). With Waydroid's
+  `persist.waydroid.multi_windows=true`, every app window is placed in a grid
+  cell and scaled to fit, using that window's own content box.
 - **Keymap engine**. Per-app JSON profiles. A bound key is eaten and translated
   into wl_touch events; an unbound key is forwarded to Android unchanged.
   `Super` is never forwarded, so KWin's launcher and global shortcuts keep
