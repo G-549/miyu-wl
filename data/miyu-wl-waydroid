@@ -27,41 +27,51 @@ if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
 	exit 1
 fi
 
-set -- "$BIN" --width "$W" --height "$H" --log-level info
+set -- "$BIN" --width "$W" --height "$H" --tiling --log-level info
 if [ -n "$KM" ]; then
 	set -- "$@" --keymap-dir "$KM"
 fi
-if [ -n "${MIYU_WL_SOCKET:-}" ]; then
-	set -- "$@" --socket "$MIYU_WL_SOCKET"
-fi
+set -- "$@" --socket "${MIYU_WL_SOCKET:-wayland-0}"
+set -- "$@" --control-socket "$XDG_RUNTIME_DIR/miyu-wl.ctl"
 
-# Start the compositor with its host display, but do not export that to
-# Waydroid: Waydroid must connect to the socket we just created.
-(
-	export WAYLAND_DISPLAY="$HOST_DISPLAY"
-	exec "$@" >"$LOG" 2>&1
-) &
-PID=$!
+SOCK_PATH="$XDG_RUNTIME_DIR/${MIYU_WL_SOCKET:-wayland-0}"
+if [ -S "$SOCK_PATH" ] && [ -S "$XDG_RUNTIME_DIR/miyu-wl.ctl" ]; then
+	# A miyu-wl instance is already serving this socket (run by the console
+	# or an earlier launch): reuse it instead of starting a second window.
+	SOCK="${MIYU_WL_SOCKET:-wayland-0}"
+	echo "miyu-wl: reusing socket=$SOCK"
+else
+	# No live instance on this socket: clear a stale socket file left by a
+	# compositor that was killed without cleaning up.
+	rm -f "$SOCK_PATH" "$SOCK_PATH.lock"
+	# Start the compositor with its host display, but do not export that to
+	# Waydroid: Waydroid must connect to the socket we just created.
+	(
+		export WAYLAND_DISPLAY="$HOST_DISPLAY"
+		exec "$@" >"$LOG" 2>&1
+	) &
+	PID=$!
 
-i=0
-SOCK=""
-while [ "$i" -lt 50 ]; do
-	if ! kill -0 "$PID" 2>/dev/null; then
-		echo "miyu-wl-waydroid: compositor exited early, see $LOG" >&2
+	i=0
+	SOCK=""
+	while [ "$i" -lt 50 ]; do
+		if ! kill -0 "$PID" 2>/dev/null; then
+			echo "miyu-wl-waydroid: compositor exited early, see $LOG" >&2
+			exit 1
+		fi
+		SOCK=$(sed -n 's/.*Running Wayland compositor on WAYLAND_DISPLAY=//p' "$LOG" | tail -n 1)
+		[ -n "$SOCK" ] && break
+		sleep 0.1
+		i=$((i + 1))
+	done
+	if [ -z "$SOCK" ]; then
+		echo "miyu-wl-waydroid: no socket in $LOG" >&2
+		kill "$PID" 2>/dev/null || true
 		exit 1
 	fi
-	SOCK=$(sed -n 's/.*Running Wayland compositor on WAYLAND_DISPLAY=//p' "$LOG" | tail -n 1)
-	[ -n "$SOCK" ] && break
-	sleep 0.1
-	i=$((i + 1))
-done
-if [ -z "$SOCK" ]; then
-	echo "miyu-wl-waydroid: no socket in $LOG" >&2
-	kill "$PID" 2>/dev/null || true
-	exit 1
-fi
 
-echo "miyu-wl: socket=$SOCK pid=$PID log=$LOG"
+	echo "miyu-wl: socket=$SOCK pid=$PID log=$LOG"
+fi
 
 if ! command -v waydroid >/dev/null 2>&1; then
 	echo "miyu-wl-waydroid: waydroid not installed; compositor is running on $SOCK" >&2
@@ -70,4 +80,6 @@ fi
 
 export WAYLAND_DISPLAY="$SOCK"
 waydroid session stop >/dev/null 2>&1 || true
-waydroid session start
+# Detach so desktop entries return immediately; the session lives on until
+# stopped from the console or the Waydroid entry's Stop action.
+setsid waydroid session start >/dev/null 2>&1 < /dev/null &

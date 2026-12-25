@@ -251,7 +251,7 @@ uninstall, shared folder mount, script listing, QML offscreen load).
 
 ## Status
 
-Beta, version 0.5.0. Unit and import tests, the headless compositor smoke test
+Beta, version 0.5.1. Unit and import tests, the headless compositor smoke test
 and a live Waydroid session (1280x720, MuMu 牛杰 scheme, HUD visible over the
 game) have been exercised. End-to-end game input via the HUD-imported MuMu
 keys has not been verified yet.

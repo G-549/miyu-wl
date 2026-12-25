@@ -42,7 +42,7 @@ class Backend(QObject):
         self._bindings = []
         self._schemes = []
         self._hud = False
-        self._tiling = False
+        self._tiling = True
         self._props = []
         self._ext_catalog = []
         self._ext_installed = {}
@@ -86,9 +86,24 @@ class Backend(QObject):
 
     # ---- properties ----
 
+    def _live(self):
+        """True when a miyu-wl instance is serving our socket: either the one
+        this console started, or one started by miyu-wl-waydroid/miyu-wl-app."""
+        if self._proc is not None and self._proc.poll() is None:
+            return True
+        if self._socket.exists() and self._ctl.exists():
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                    s.settimeout(0.4)
+                    s.connect(str(self._ctl))
+                return True
+            except OSError:
+                return False
+        return False
+
     @Property(bool, notify=changed)
     def running(self):
-        return self._proc is not None and self._proc.poll() is None
+        return self._live()
 
     @Property(str, notify=changed)
     def compositorStatus(self):
@@ -158,11 +173,15 @@ class Backend(QObject):
     def refreshStatus(self):
         if self._proc is not None and self._proc.poll() is not None:
             self._proc = None
+        if self._scheme == "" and self._schemes:
+            # deterministic default character scheme (prefer 牛杰 when present)
+            self._scheme = "牛杰" if "牛杰" in self._schemes else self._schemes[0]
+            self._ctl_send("scheme " + self._scheme)
         self.changed.emit()
 
     @Slot()
     def startCompositor(self):
-        if self.running:
+        if self._live():
             return
         self._socket.unlink(missing_ok=True)
         args = [str(self._compositor), "--width", str(self._width),
@@ -197,7 +216,7 @@ class Backend(QObject):
     @Slot(int, int)
     def restartWithResolution(self, w, h):
         self._width, self._height = int(w), int(h)
-        if self.running:
+        if self._live():
             self.stopCompositor()
             time.sleep(0.3)
             self.startCompositor()
@@ -205,7 +224,17 @@ class Backend(QObject):
     @Slot()
     def startWaydroid(self):
         self._waydroid("session", "stop", timeout=5)
-        self._waydroid("session", "start", timeout=60)
+        # session start stays in the foreground while the session lives;
+        # detach it so the console does not block.
+        try:
+            subprocess.Popen(["waydroid", "session", "start"],
+                             env=self._env(), stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+        except OSError:
+            pass
+        self.refreshStatus()
 
     @Slot()
     def stopWaydroid(self):

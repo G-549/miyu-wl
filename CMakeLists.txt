@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(miyu-wl VERSION 0.5.0 LANGUAGES C)
+project(miyu-wl VERSION 0.5.1 LANGUAGES C)
 
 include(GNUInstallDirs)
 
@@ -54,6 +54,10 @@ add_test(NAME import
 install(TARGETS miyu-wl RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(PROGRAMS data/miyu-wl-waydroid
     DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(PROGRAMS data/miyu-wl-app data/miyu-wl-waydroid-stop
+    DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(PROGRAMS scripts/integrate-waydroid.sh
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/miyu-wl/scripts)
 configure_file(data/miyu-wl.service.in
     ${CMAKE_CURRENT_BINARY_DIR}/miyu-wl.service @ONLY)
 install(FILES
@@ -61,6 +65,8 @@ install(FILES
     DESTINATION ${CMAKE_INSTALL_DATADIR}/systemd/user)
 install(FILES
     data/miyu-wl-waydroid.desktop
+    data/miyu-wl-app.desktop
+    data/miyu-wl.desktop
     DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES data/miyu-wl.svg
     DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)

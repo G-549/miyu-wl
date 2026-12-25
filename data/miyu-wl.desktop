@@ -1,0 +1,23 @@
+[Desktop Entry]
+Type=Application
+Name=Waydroid (Miyu WL)
+GenericName=Android Container
+Comment=Start Waydroid in the miyu-wl compositor with keymaps and tiling
+Exec=miyu-wl-waydroid 1280 720
+Icon=miyu-wl
+Terminal=false
+Categories=X-WayDroid-App;Utility;System;Emulator;
+Keywords=Waydroid;Android;Keymap;Compositor;
+Actions=console;stop;
+X-Purism-FormFactor=Workstation;Mobile;
+StartupNotify=false
+
+[Desktop Action console]
+Name=Open Miyu WL Console
+Exec=miyu-wl-ui
+Icon=miyu-wl
+
+[Desktop Action stop]
+Name=Stop Waydroid
+Exec=waydroid session stop
+Icon=miyu-wl

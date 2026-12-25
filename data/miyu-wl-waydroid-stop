@@ -1,0 +1,5 @@
+#!/bin/sh
+# stop the Waydroid session started by miyu-wl-waydroid
+[ -n "${XDG_RUNTIME_DIR:-}" ] || exit 0
+[ -S "$XDG_RUNTIME_DIR/miyu-wl.ctl" ] && printf 'quit\n' | socat - UNIX-CONNECT:"$XDG_RUNTIME_DIR/miyu-wl.ctl" 2>/dev/null || true
+exec waydroid session stop

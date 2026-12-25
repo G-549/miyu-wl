@@ -4,6 +4,24 @@ All notable changes to miyu-wl are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions use
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.1] - 2026-12-26
+
+### Added
+- `miyu-wl-app <package>`: launches one Android app in miyu-wl (starts the
+  compositor and Waydroid session first when needed; waits for the session).
+- `miyu-wl-waydroid-stop`: stops the session and quits the compositor.
+- `miyu-wl.desktop` (Waydroid entry), `scripts/integrate-waydroid.sh`: make
+  Waydroid's desktop entries and per-app entries go through miyu-wl. The fork
+  also patches Waydroid's user_manager so newly installed apps get
+  `Exec=miyu-wl-app <pkg>` entries.
+- `miyu-wl-waydroid` reuses a live miyu-wl instance on the same socket instead
+  of starting a second one, clears stale sockets, and detaches
+  `waydroid session start` so desktop launches return at once.
+- Console backend detects an externally started compositor via the control
+  socket, defaults tiling on, and defaults the character scheme to 牛杰.
+- Waydroid config: `persist.waydroid.multi_windows=true` (written to
+  waydroid.cfg `[properties]`, synced into waydroid_base.prop).
+
 ## [0.5.0] - 2026-12-25
 
 ### Added

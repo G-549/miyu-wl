@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Miyu WL App Launcher
+GenericName=Launch Android app in miyu-wl
+Comment=Start the miyu-wl compositor and Waydroid session, then launch one app
+Exec=miyu-wl-app
+Icon=miyu-wl
+Terminal=true
+NoDisplay=true
+Categories=X-WayDroid-App;System;
